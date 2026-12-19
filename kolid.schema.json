@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kolid.dev/schemas/kolid.schema.json",
+  "title": "Kolid Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "domains"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "baseRef": {
+      "type": "string",
+      "default": "origin/main"
+    },
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxBaseSnapshots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3
+        },
+        "maxFileBytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "default": 2097152
+        },
+        "maxJsonBytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "default": 524288
+        }
+      }
+    },
+    "domains": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ts": {
+          "type": "boolean",
+          "default": true
+        },
+        "rust": {
+          "type": "boolean",
+          "default": false
+        },
+        "sql": {
+          "type": "boolean",
+          "default": false
+        },
+        "json": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "protectedPaths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        ".env",
+        ".env.*",
+        ".kolid/baseline.sarif",
+        ".github/workflows/**",
+        ".claude/settings.json"
+      ]
+    },
+    "sarif": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baselinePath": {
+          "type": "string",
+          "default": ".kolid/baseline.sarif"
+        },
+        "failOnSeverity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "default": "error"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "command"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preToolBudgetMs": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100,
+          "default": 40
+        },
+        "postToolBudgetMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 1000,
+          "default": 300
+        },
+        "stopMaxRetries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 2
+        }
+      }
+    }
+  }
+}

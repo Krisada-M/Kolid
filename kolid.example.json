@@ -1,0 +1,49 @@
+{
+  "$schema": "./kolid.schema.json",
+  "version": 1,
+  "baseRef": "origin/main",
+  "cache": {
+    "maxBaseSnapshots": 3,
+    "maxFileBytes": 2097152,
+    "maxJsonBytes": 524288
+  },
+  "domains": {
+    "ts": true,
+    "rust": true,
+    "sql": true,
+    "json": true
+  },
+  "protectedPaths": [
+    ".env",
+    ".env.*",
+    ".kolid/baseline.sarif",
+    ".github/workflows/**",
+    ".claude/settings.json"
+  ],
+  "sarif": {
+    "baselinePath": ".kolid/baseline.sarif",
+    "failOnSeverity": "error",
+    "tools": [
+      {
+        "name": "biome",
+        "command": "npx biome check --reporter=sarif .",
+        "enabled": true
+      },
+      {
+        "name": "squawk",
+        "command": "squawk --reporter=sarif migrations/*.sql",
+        "enabled": true
+      },
+      {
+        "name": "clippy",
+        "command": "cargo clippy --message-format=json | clippy-sarif",
+        "enabled": true
+      }
+    ]
+  },
+  "hooks": {
+    "preToolBudgetMs": 40,
+    "postToolBudgetMs": 300,
+    "stopMaxRetries": 2
+  }
+}
