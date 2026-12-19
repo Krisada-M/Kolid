@@ -1,0 +1,30 @@
+{
+  "name": "@kolid/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "kolid": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./hook": {
+      "types": "./dist/commands/hook.d.ts",
+      "default": "./dist/commands/hook.js"
+    },
+    "./init": {
+      "types": "./dist/commands/init.d.ts",
+      "default": "./dist/commands/init.js"
+    }
+  },
+  "dependencies": {
+    "@kolid/kernel": "workspace:*",
+    "@kolid/harness": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}
