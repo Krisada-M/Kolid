@@ -22,7 +22,16 @@
   },
   "dependencies": {
     "@kolid/kernel": "workspace:*",
-    "@kolid/harness": "workspace:*"
+    "@kolid/harness": "workspace:*",
+    "@kolid/sarif": "workspace:*",
+    "@kolid/store": "workspace:*",
+    "@kolid/ingest": "workspace:*",
+    "@kolid/analyze": "workspace:*",
+    "@kolid/mcp": "workspace:*",
+    "@kolid/pack-ts": "workspace:*",
+    "@kolid/pack-sql": "workspace:*",
+    "@kolid/pack-json": "workspace:*",
+    "@kolid/pack-rust": "workspace:*"
   },
   "scripts": {
     "build": "tsc -b"

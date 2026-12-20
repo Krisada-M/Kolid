@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./graph-types": {
+      "types": "./dist/graph-types.d.ts",
+      "default": "./dist/graph-types.js"
     }
   },
   "scripts": {

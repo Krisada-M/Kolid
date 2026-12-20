@@ -1,0 +1,131 @@
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import * as nodeSqlite from "node:sqlite";
+import { hashPathKey } from "./hash.js";
+import { DELTA_CONTROL_SCHEMA_SQL, SHARED_SCHEMA_SQL } from "./schema.js";
+
+export interface SqliteStatement {
+  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+export interface SqliteDatabase {
+  exec(queryText: string): void;
+  prepare(queryText: string): SqliteStatement;
+  close(): void;
+}
+
+type DatabaseCtor = new (
+  location: string,
+  options?: {
+    open?: boolean;
+    readOnly?: boolean;
+    enableForeignKeyConstraints?: boolean;
+    allowExtension?: boolean;
+    timeout?: number;
+  },
+) => SqliteDatabase;
+
+function getDatabaseCtor(): DatabaseCtor {
+  const mod = nodeSqlite as unknown as Record<string, unknown>;
+  const ctor = (mod["Database"] ?? mod["DatabaseSync"]) as DatabaseCtor | undefined;
+  if (typeof ctor !== "function") {
+    throw new Error("Node.js 22.5+ built-in 'node:sqlite' is required.");
+  }
+  return ctor;
+}
+
+/**
+ * Detect WSL2 DrvFs / 9P cross-filesystem mounts (/mnt/<drive>/...) where
+ * SQLite WAL shared memory (-shm) can deadlock or corrupt.
+ */
+export function isUnsafeWalMountPath(targetPath: string): boolean {
+  const normalized = targetPath.replaceAll("\\", "/");
+  return /^\/mnt\/[a-zA-Z](\/|$)/.test(normalized);
+}
+
+/**
+ * Resolve the safe Kolid state root directory.
+ * Defaults to `<gitCommonDir>/kolid/`, automatically falling back to
+ * `$XDG_CACHE_HOME/kolid/<repo-hash>/` if on an unsafe WSL2 / network mount.
+ */
+export function resolveCacheRoot(
+  repoRoot: string,
+  gitCommonDir?: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { cacheRoot: string; usedFallback: boolean } {
+  const preferred =
+    gitCommonDir !== undefined
+      ? join(resolve(gitCommonDir), "kolid")
+      : join(resolve(repoRoot), ".kolid", "state");
+
+  if (!isUnsafeWalMountPath(preferred) && !isUnsafeWalMountPath(repoRoot)) {
+    return { cacheRoot: preferred, usedFallback: false };
+  }
+
+  const xdg =
+    env["XDG_CACHE_HOME"] !== undefined && env["XDG_CACHE_HOME"].trim() !== ""
+      ? env["XDG_CACHE_HOME"].trim()
+      : join(homedir(), ".cache");
+
+  const repoHash = hashPathKey(resolve(repoRoot));
+  return {
+    cacheRoot: join(xdg, "kolid", repoHash),
+    usedFallback: true,
+  };
+}
+
+export function openWritableDb(dbPath: string, includeDeltaTables: boolean): SqliteDatabase {
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const Ctor = getDatabaseCtor();
+  const db = new Ctor(dbPath, {
+    readOnly: false,
+    enableForeignKeyConstraints: true,
+    allowExtension: false,
+    timeout: 5000,
+  });
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec(SHARED_SCHEMA_SQL);
+  if (includeDeltaTables) {
+    db.exec(DELTA_CONTROL_SCHEMA_SQL);
+  }
+  return db;
+}
+
+/**
+ * Open a Base Store read-only. NEVER uses `immutable=1` on live databases.
+ */
+export function openReadOnlyDb(dbPath: string): SqliteDatabase {
+  const Ctor = getDatabaseCtor();
+  const db = new Ctor(dbPath, {
+    readOnly: true,
+    enableForeignKeyConstraints: true,
+    allowExtension: false,
+    timeout: 5000,
+  });
+  db.exec("PRAGMA busy_timeout = 5000;");
+  return db;
+}
+
+/**
+ * Execute a write transaction using BEGIN IMMEDIATE to prevent SQLITE_BUSY_SNAPSHOT.
+ */
+export function runImmediateTransaction<T>(db: SqliteDatabase, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    const result = fn();
+    db.exec("COMMIT;");
+    return result;
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // ignore rollback error if already aborted
+    }
+    throw err;
+  }
+}

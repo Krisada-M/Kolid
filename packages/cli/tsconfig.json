@@ -7,7 +7,16 @@
   },
   "references": [
     { "path": "../kernel" },
-    { "path": "../harness" }
+    { "path": "../harness" },
+    { "path": "../sarif" },
+    { "path": "../store" },
+    { "path": "../ingest" },
+    { "path": "../analyze" },
+    { "path": "../mcp" },
+    { "path": "../../packs/ts" },
+    { "path": "../../packs/sql" },
+    { "path": "../../packs/json" },
+    { "path": "../../packs/rust" }
   ],
   "include": ["src/**/*.ts"]
 }

@@ -173,14 +173,50 @@ importers:
         specifier: ^5.8.0
         version: 5.9.3
 
-  packages/cli:
+  packages/analyze:
     dependencies:
-      '@kolid/harness':
-        specifier: workspace:*
-        version: link:../harness
       '@kolid/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@kolid/store':
+        specifier: workspace:*
+        version: link:../store
+
+  packages/cli:
+    dependencies:
+      '@kolid/analyze':
+        specifier: workspace:*
+        version: link:../analyze
+      '@kolid/harness':
+        specifier: workspace:*
+        version: link:../harness
+      '@kolid/ingest':
+        specifier: workspace:*
+        version: link:../ingest
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@kolid/mcp':
+        specifier: workspace:*
+        version: link:../mcp
+      '@kolid/pack-json':
+        specifier: workspace:*
+        version: link:../../packs/json
+      '@kolid/pack-rust':
+        specifier: workspace:*
+        version: link:../../packs/rust
+      '@kolid/pack-sql':
+        specifier: workspace:*
+        version: link:../../packs/sql
+      '@kolid/pack-ts':
+        specifier: workspace:*
+        version: link:../../packs/ts
+      '@kolid/sarif':
+        specifier: workspace:*
+        version: link:../sarif
+      '@kolid/store':
+        specifier: workspace:*
+        version: link:../store
 
   packages/harness:
     dependencies:
@@ -188,7 +224,66 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/ingest:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/kernel: {}
+
+  packages/mcp:
+    dependencies:
+      '@kolid/analyze':
+        specifier: workspace:*
+        version: link:../analyze
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@kolid/sarif':
+        specifier: workspace:*
+        version: link:../sarif
+      '@kolid/store':
+        specifier: workspace:*
+        version: link:../store
+
+  packages/sarif: {}
+
+  packages/store:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packs/json:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+
+  packs/rust:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+
+  packs/sql:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+      '@kolid/sarif':
+        specifier: workspace:*
+        version: link:../../packages/sarif
+
+  packs/ts:
+    dependencies:
+      '@kolid/ingest':
+        specifier: workspace:*
+        version: link:../../packages/ingest
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
 
 packages:
 

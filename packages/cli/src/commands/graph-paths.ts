@@ -1,0 +1,64 @@
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import {
+  hashPathKey,
+  resolveCacheRoot,
+  selectNearestBaseSnapshot,
+} from "@kolid/store";
+
+export interface ResolvedWorktreeStorePaths {
+  worktreeRoot: string;
+  cacheRoot: string;
+  usedFallback: boolean;
+  baseSha: string;
+  baseDbPath: string;
+  baseExists: boolean;
+  isShallow: boolean;
+  deltaDbPath: string;
+  worktreeHash: string;
+}
+
+function tryGit(cwd: string, args: string[]): string | undefined {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveWorktreeStorePaths(
+  cwd: string,
+  defaultBaseRef = "origin/main",
+  explicitBaseSha?: string | undefined,
+): Promise<ResolvedWorktreeStorePaths> {
+  const worktreeRoot = tryGit(cwd, ["rev-parse", "--show-toplevel"]) ?? resolve(cwd);
+  const gitCommonRaw = tryGit(worktreeRoot, ["rev-parse", "--git-common-dir"]);
+  const gitCommonDir =
+    gitCommonRaw !== undefined ? resolve(worktreeRoot, gitCommonRaw) : undefined;
+
+  const { cacheRoot, usedFallback } = resolveCacheRoot(worktreeRoot, gitCommonDir);
+  const worktreeHash = hashPathKey(resolve(worktreeRoot));
+
+  const selected = await selectNearestBaseSnapshot({
+    worktreeRoot,
+    cacheRoot,
+    defaultBaseRef,
+    explicitBaseSha,
+  });
+
+  return {
+    worktreeRoot,
+    cacheRoot,
+    usedFallback,
+    baseSha: selected.sha,
+    baseDbPath: selected.dbPath,
+    baseExists: selected.exists,
+    isShallow: selected.isShallow,
+    deltaDbPath: join(cacheRoot, "worktrees", `wt-${worktreeHash}`, "delta.db"),
+    worktreeHash,
+  };
+}

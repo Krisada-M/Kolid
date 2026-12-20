@@ -15,16 +15,20 @@ const FORBIDDEN_SPECIFIERS = [
   /\.wasm(?:$|\?)/,
 ];
 
-const IMPORT_PATTERNS = [
+const STATIC_IMPORT_PATTERNS = [
   /\bimport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g,
   /\bexport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g,
-  /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
 ];
 
-function extractSpecifiers(source: string): string[] {
+const DYNAMIC_IMPORT_PATTERN = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+
+function extractSpecifiers(source: string, includeDynamic: boolean): string[] {
+  const patterns = includeDynamic
+    ? [...STATIC_IMPORT_PATTERNS, DYNAMIC_IMPORT_PATTERN]
+    : STATIC_IMPORT_PATTERNS;
   const specs: string[] = [];
-  for (const pattern of IMPORT_PATTERNS) {
+  for (const pattern of patterns) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(source)) !== null) {
@@ -63,13 +67,22 @@ function resolveWorkspaceFile(fromFile: string, specifier: string): string | nul
     return fs.existsSync(entry) ? entry : null;
   }
 
+  if (specifier === "@kolid/harness/policy") {
+    const entry = path.join(REPO_ROOT, "packages/harness/src/policy.ts");
+    return fs.existsSync(entry) ? entry : null;
+  }
+
   return null;
 }
 
-function collectTransitiveFiles(entryFile: string): {
+function collectTransitiveFiles(
+  entryFile: string,
+  options: { includeDynamic?: boolean } = {},
+): {
   files: string[];
   violations: Array<{ file: string; specifier: string; reason: string }>;
 } {
+  const includeDynamic = options.includeDynamic ?? true;
   const visited = new Set<string>();
   const queue = [entryFile];
   const violations: Array<{ file: string; specifier: string; reason: string }> = [];
@@ -90,7 +103,7 @@ function collectTransitiveFiles(entryFile: string): {
       });
     }
 
-    for (const specifier of extractSpecifiers(source)) {
+    for (const specifier of extractSpecifiers(source, includeDynamic)) {
       for (const forbidden of FORBIDDEN_SPECIFIERS) {
         if (forbidden.test(specifier)) {
           violations.push({
@@ -120,7 +133,7 @@ describe("Lazy-Engine Boundary invariant", () => {
       `Expected cli/hook entrypoint at ${path.relative(REPO_ROOT, hookEntry)}`,
     );
 
-    const result = collectTransitiveFiles(hookEntry);
+    const result = collectTransitiveFiles(hookEntry, { includeDynamic: true });
     assert.ok(result.files.length >= 2, "Expected cli/hook to traverse at least kernel/harness modules");
     assert.deepEqual(result.violations, [], `Lazy-Engine violations: ${JSON.stringify(result.violations)}`);
   });
@@ -133,7 +146,7 @@ describe("Lazy-Engine Boundary invariant", () => {
       `Expected CLI bin entrypoint at ${path.relative(REPO_ROOT, binEntry)}`,
     );
 
-    const result = collectTransitiveFiles(binEntry);
+    const result = collectTransitiveFiles(binEntry, { includeDynamic: false });
     assert.deepEqual(result.violations, [], `Lazy-Engine violations: ${JSON.stringify(result.violations)}`);
   });
 

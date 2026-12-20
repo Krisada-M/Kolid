@@ -25,3 +25,29 @@ export {
   type ShellRedirection,
   type ShellSegment,
 } from "./shell-tokenizer.js";
+export {
+  evaluateStopHook,
+  type EvaluateStopHookOptions,
+  type StopGateCheckResult,
+  type StopHookDecision,
+  type StopHookInput,
+} from "./stop-hook.js";
+export {
+  evaluatePostToolHook,
+  type PostToolHookDecision,
+  type PostToolImpactItem,
+} from "./post-tool-hook.js";
+export { runWorktreeRemoveHook } from "./worktree-remove-hook.js";
+export {
+  evaluateUserPromptHook,
+  tokenizePromptSegments,
+  type PromptVocabMatch,
+  type UserPromptHookDecision,
+  type UserPromptHookOptions,
+} from "./user-prompt-hook.js";
+export {
+  findRelevantLearnings,
+  parseLearningMarkdown,
+  type SyntheticScar,
+} from "./learnings.js";
+export { installSarifGitMergeDriver } from "./git-merge-setup.js";

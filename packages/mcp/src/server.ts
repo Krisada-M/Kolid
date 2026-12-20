@@ -1,0 +1,199 @@
+import { isAbsolute, relative, resolve } from "node:path";
+import {
+  computeReverseImpact,
+  detectCycles,
+  exploreSymbols,
+  formatFileSkeleton,
+} from "@kolid/analyze";
+import { UnifiedReadView } from "@kolid/store";
+
+export type KolidMcpToolName =
+  | "kolid_explore"
+  | "kolid_impact"
+  | "kolid_diff"
+  | "kolid_check"
+  | "kolid_status";
+
+export interface McpToolDefinition {
+  name: KolidMcpToolName;
+  description: string;
+  readOnlyHint: true;
+}
+
+export const KOLID_MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: "kolid_explore",
+    description:
+      "Search symbols with monorepo scope-balanced ranking or return a compact File API Skeleton.",
+    readOnlyHint: true,
+  },
+  {
+    name: "kolid_impact",
+    description:
+      "Compute bounded reverse blast radius with provenance/confidence on every edge and honest UNKNOWN risk.",
+    readOnlyHint: true,
+  },
+  {
+    name: "kolid_diff",
+    description:
+      "Summarize working-tree delta impact against base store with partial/truncated flags.",
+    readOnlyHint: true,
+  },
+  {
+    name: "kolid_check",
+    description:
+      "Run architectural cycle detection and SARIF 2.1.0 ratchet gate returning only new violations.",
+    readOnlyHint: true,
+  },
+  {
+    name: "kolid_status",
+    description:
+      "Report Base Store vs Worktree Delta counts, tombstones, and any files that failed parsing.",
+    readOnlyHint: true,
+  },
+] as const;
+
+export interface McpServerContext {
+  worktreeRoot: string;
+  baseDbPath: string;
+  deltaDbPath?: string | undefined;
+}
+
+export interface McpToolResponse {
+  text: string;
+  structuredContent: Record<string, unknown>;
+  isError?: boolean | undefined;
+}
+
+function assertSafeRelativePath(worktreeRoot: string, userPath: string): string {
+  const root = resolve(worktreeRoot);
+  const resolved = resolve(root, userPath);
+  const rel = relative(root, resolved);
+  if (
+    rel === "" ||
+    isAbsolute(rel) ||
+    rel === ".." ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\")
+  ) {
+    throw new Error(`Path traversal rejected: "${userPath}" escapes worktree root.`);
+  }
+  return rel.replaceAll("\\", "/");
+}
+
+export function invokeKolidMcpTool(
+  ctx: McpServerContext,
+  toolName: KolidMcpToolName,
+  args: Record<string, unknown> = {},
+): McpToolResponse {
+  const view = new UnifiedReadView(ctx.baseDbPath, ctx.deltaDbPath);
+  try {
+    switch (toolName) {
+      case "kolid_explore": {
+        if (typeof args["filePath"] === "string") {
+          const safePath = assertSafeRelativePath(ctx.worktreeRoot, args["filePath"]);
+          const skeleton = formatFileSkeleton(view, safePath);
+          const nodes = view.getNodesInFile(safePath);
+          return {
+            text: skeleton,
+            structuredContent: { mode: "skeleton", filePath: safePath, nodes },
+          };
+        }
+
+        const query = typeof args["query"] === "string" ? args["query"] : "";
+        const limit = typeof args["limit"] === "number" ? Math.min(args["limit"], 50) : 15;
+        const results = exploreSymbols(view, query, limit);
+        const lines = results.map(
+          (r) =>
+            `[${r.scope}${r.isTest ? "/test" : ""}] ${r.node.kind} ${r.node.name} (${r.node.filePath}:${r.node.startLine}) <${r.node.symbolUri}> [${r.node.provenance}:${r.node.confidence.toFixed(2)}]`,
+        );
+        return {
+          text: lines.length > 0 ? lines.join("\n") + "\n" : `No symbols matched "${query}".\n`,
+          structuredContent: { mode: "search", query, count: results.length, results },
+        };
+      }
+
+      case "kolid_impact": {
+        const target = typeof args["target"] === "string" ? args["target"] : "";
+        const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : 4;
+        const impact = computeReverseImpact(view, target, { maxDepth });
+        const lines = [
+          `Target: ${impact.targetUri}`,
+          `Risk: ${impact.risk}${impact.riskNote !== undefined ? ` — ${impact.riskNote}` : ""}`,
+          `Hops: ${impact.hops.length} (truncated=${String(impact.truncated)}, partial=${String(impact.partial)})`,
+          ...impact.hops.map(
+            (h) =>
+              `  d=${h.depth} ${h.sourceUri} -[${h.kind}]-> ${h.targetUri} (${h.filePath}) [${h.provenance}:${h.confidence.toFixed(2)}]`,
+          ),
+        ];
+        return {
+          text: lines.join("\n") + "\n",
+          structuredContent: impact as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "kolid_diff": {
+        const tombstones = [...view.getTombstones()];
+        const impactedTargets: Array<{ filePath: string; risk: string; hopCount: number }> = [];
+        for (const filePath of tombstones.slice(0, 20)) {
+          const nodes = view.getNodesInFile(filePath);
+          for (const n of nodes.slice(0, 5)) {
+            const imp = computeReverseImpact(view, n.symbolUri, { maxDepth: 2, maxNodes: 20 });
+            impactedTargets.push({
+              filePath,
+              risk: imp.risk,
+              hopCount: imp.hops.length,
+            });
+          }
+        }
+        const truncated = tombstones.length > 20;
+        const text = [
+          `Changed files in delta overlay: ${tombstones.length} (truncated=${String(truncated)})`,
+          ...impactedTargets.map((t) => `  - ${t.filePath}: risk=${t.risk}, upstream=${t.hopCount}`),
+        ].join("\n") + "\n";
+
+        return {
+          text,
+          structuredContent: {
+            changedFiles: tombstones,
+            impactedTargets,
+            truncated,
+            partial: truncated,
+          },
+        };
+      }
+
+      case "kolid_check": {
+        const cycles = detectCycles(view, "imports");
+        const lines =
+          cycles.length === 0
+            ? ["[kolid_check] 0 import cycles detected."]
+            : [
+                `[kolid_check] ${cycles.length} import cycle(s) detected:`,
+                ...cycles.map((c) => `  - ${c.nodes.join(" -> ")} -> ${c.nodes[0] ?? ""}`),
+              ];
+        return {
+          text: lines.join("\n") + "\n",
+          structuredContent: { cycleCount: cycles.length, cycles },
+        };
+      }
+
+      case "kolid_status": {
+        const status = view.getStatus();
+        const lines = [
+          `Base files: ${status.baseFileCount}`,
+          `Delta files: ${status.deltaFileCount}`,
+          `Tombstones: ${status.tombstoneCount}`,
+          `Failed parses: ${status.failedFiles.length}`,
+          ...status.failedFiles.map((f) => `  - FAILED ${f.filePath}: ${f.error ?? "unknown error"}`),
+        ];
+        return {
+          text: lines.join("\n") + "\n",
+          structuredContent: status as unknown as Record<string, unknown>,
+        };
+      }
+    }
+  } finally {
+    view.close();
+  }
+}

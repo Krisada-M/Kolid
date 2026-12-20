@@ -7,10 +7,10 @@
   },
   "packageManager": "pnpm@12.10.1",
   "scripts": {
-    "build": "tsc -b packages/kernel packages/harness packages/cli",
-    "typecheck": "tsc -b packages/kernel packages/harness packages/cli && tsc -p tsconfig.tests.json --noEmit",
+    "build": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packages/cli",
+    "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packages/cli && tsc -p tsconfig.tests.json --noEmit",
     "test": "pnpm run build && node --test \"tests/*.test.ts\" \"packages/*/test/*.test.ts\"",
-    "test:invariants": "pnpm run build && node --test tests/lazy-engine.test.ts",
+    "test:invariants": "pnpm run build && node --test tests/lazy-engine.test.ts tests/microkernel-boundary.test.ts",
     "kolid": "node packages/cli/dist/bin.js"
   },
   "devDependencies": {

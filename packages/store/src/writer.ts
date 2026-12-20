@@ -1,0 +1,208 @@
+import type { ExtractedFileResult } from "@kolid/kernel/graph-types";
+import { splitIdentifierSegments } from "./hash.js";
+import type { SqliteDatabase } from "./sqlite-compat.js";
+
+export function deleteFileArtifacts(db: SqliteDatabase, relativePath: string): void {
+  const existing = db
+    .prepare("SELECT id FROM files WHERE relative_path = ?")
+    .get(relativePath) as { id?: number } | undefined;
+
+  if (existing?.id === undefined) {
+    return;
+  }
+
+  // Decrement name_segment_vocab for nodes being removed
+  const oldNodes = db
+    .prepare("SELECT name FROM nodes WHERE file_id = ?")
+    .all(existing.id) as Array<{ name: string }>;
+
+  const decVocab = db.prepare(
+    "UPDATE name_segment_vocab SET symbol_count = symbol_count - 1 WHERE segment = ?",
+  );
+  for (const n of oldNodes) {
+    for (const seg of splitIdentifierSegments(n.name)) {
+      decVocab.run(seg);
+    }
+  }
+  db.exec("DELETE FROM name_segment_vocab WHERE symbol_count <= 0;");
+
+  // External-content FTS5 triggers handle nodes_fts & object_members_fts on CASCADE delete
+  db.prepare("DELETE FROM files WHERE id = ?").run(existing.id);
+}
+
+export interface WriteFileRecordMeta {
+  contentHash: string;
+  blobSha?: string | undefined;
+  mtimeMs: number;
+  sizeBytes: number;
+  nowMs: number;
+}
+
+export function upsertExtractedFile(
+  db: SqliteDatabase,
+  extracted: ExtractedFileResult,
+  meta: WriteFileRecordMeta,
+): number {
+  deleteFileArtifacts(db, extracted.relativePath);
+
+  const fileInsert = db
+    .prepare(
+      `INSERT INTO files(
+        relative_path, domain_id, blob_sha, content_hash, mtime_ms, size_bytes, parse_status, parse_error, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      extracted.relativePath,
+      extracted.domainId,
+      meta.blobSha ?? null,
+      meta.contentHash,
+      meta.mtimeMs,
+      meta.sizeBytes,
+      extracted.parseStatus,
+      extracted.parseError ?? null,
+      meta.nowMs,
+    );
+
+  const fileId = Number(fileInsert.lastInsertRowid);
+
+  const insertNode = db.prepare(
+    `INSERT INTO nodes(file_id, symbol_uri, name, kind, start_line, end_line, provenance, confidence, metadata_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const upsertVocab = db.prepare(
+    `INSERT INTO name_segment_vocab(segment, symbol_count) VALUES (?, 1)
+     ON CONFLICT(segment) DO UPDATE SET symbol_count = symbol_count + 1`,
+  );
+
+  for (const node of extracted.nodes) {
+    insertNode.run(
+      fileId,
+      node.symbolUri,
+      node.name,
+      node.kind,
+      node.startLine,
+      node.endLine,
+      node.provenance,
+      node.confidence,
+      node.metadata !== undefined ? JSON.stringify(node.metadata) : null,
+    );
+
+    for (const seg of splitIdentifierSegments(node.name)) {
+      upsertVocab.run(seg);
+    }
+  }
+
+  const insertEdge = db.prepare(
+    `INSERT OR IGNORE INTO edges(source_uri, target_uri, kind, file_id, source_file_path, line, col, provenance, confidence)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const edge of extracted.edges) {
+    insertEdge.run(
+      edge.sourceUri,
+      edge.targetUri,
+      edge.kind,
+      fileId,
+      extracted.relativePath,
+      edge.line ?? null,
+      edge.col ?? null,
+      edge.provenance,
+      edge.confidence,
+    );
+  }
+
+  const insertUnresolved = db.prepare(
+    `INSERT INTO unresolved_refs(source_uri, file_id, target_name, name_tail, line, col, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'failed')`,
+  );
+  for (const ref of extracted.unresolvedRefs) {
+    insertUnresolved.run(
+      ref.sourceUri,
+      fileId,
+      ref.targetName,
+      ref.nameTail,
+      ref.line ?? null,
+      ref.col ?? null,
+    );
+  }
+
+  const insertMember = db.prepare(
+    `INSERT INTO object_members(file_id, key_path, value_preview) VALUES (?, ?, ?)`,
+  );
+  for (const member of extracted.objectMembers) {
+    insertMember.run(fileId, member.keyPath, member.valuePreview ?? null);
+  }
+
+  return fileId;
+}
+
+/**
+ * Retry previously failed `unresolved_refs` whose `name_tail` matches
+ * newly added nodes, preserving the caller's `source_file_path` accurately.
+ */
+export function retryUnresolvedRefsForNodes(
+  targetDb: SqliteDatabase,
+  newNodes: ReadonlyArray<{ name: string; symbolUri: string }>,
+  fileIdForSyntheticEdges: number,
+  extraSourceDbs: readonly SqliteDatabase[] = [],
+): number {
+  if (newNodes.length === 0) return 0;
+
+  const byTail = new Map<string, string[]>();
+  for (const n of newNodes) {
+    const list = byTail.get(n.name);
+    if (list !== undefined) {
+      list.push(n.symbolUri);
+    } else {
+      byTail.set(n.name, [n.symbolUri]);
+    }
+  }
+
+  const insertEdge = targetDb.prepare(
+    `INSERT OR IGNORE INTO edges(source_uri, target_uri, kind, file_id, source_file_path, line, col, provenance, confidence)
+     VALUES (?, ?, 'calls', ?, ?, ?, ?, 'ast_syntax', 0.7)`,
+  );
+
+  let resolvedCount = 0;
+  const searchDbs = [targetDb, ...extraSourceDbs];
+
+  for (const [tail, candidateUris] of byTail) {
+    if (candidateUris.length !== 1) continue;
+    const targetUri = candidateUris[0];
+    if (targetUri === undefined) continue;
+
+    for (const srcDb of searchDbs) {
+      const rows = srcDb
+        .prepare(
+          `SELECT u.id, u.source_uri, u.file_id, f.relative_path AS source_file_path, u.line, u.col
+           FROM unresolved_refs u
+           JOIN files f ON f.id = u.file_id
+           WHERE u.name_tail = ? AND u.status IN ('pending', 'failed')`,
+        )
+        .all(tail) as Array<{
+        id: number;
+        source_uri: string;
+        file_id: number;
+        source_file_path: string;
+        line: number | null;
+        col: number | null;
+      }>;
+
+      for (const row of rows) {
+        insertEdge.run(
+          row.source_uri,
+          targetUri,
+          srcDb === targetDb ? row.file_id : fileIdForSyntheticEdges,
+          row.source_file_path,
+          row.line,
+          row.col,
+        );
+        if (srcDb === targetDb) {
+          targetDb.prepare("DELETE FROM unresolved_refs WHERE id = ?").run(row.id);
+        }
+        resolvedCount++;
+      }
+    }
+  }
+
+  return resolvedCount;
+}
