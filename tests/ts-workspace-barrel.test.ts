@@ -163,7 +163,7 @@ describe("TS Workspace, Multiline Import, Wildcard Barrel & Generic Arrow Resolu
         lineCount <= 80,
         `skills/${name}/SKILL.md has ${lineCount} lines (must be <= 80 to preserve agy 20k budget)`,
       );
-      assert.match(text, new RegExp(`^---[\\s\\S]*name:\\s*${name}\b`));
+      assert.match(text, new RegExp(`^---[\\s\\S]*name:\\s*${name}\\b`));
       assert.match(text, /^---[\s\S]*description:\s*.+/);
     }
   });

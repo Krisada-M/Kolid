@@ -2,6 +2,23 @@
 
 Kolid keeps one canonical set of skills (`skills/kolid*`) and one MCP server (`kolid mcp` / `kolid mcp --http`) so both `omp` and `agy` share the exact same workflow without duplicating rules.
 
+## 0. Quick One-Command Setup (Recommended)
+```bash
+# Global (both omp & agy)
+kolid setup all
+
+# Individual target
+kolid setup omp
+kolid setup agy
+
+# Project-local or shared HTTP MCP (for parallel /swarm worktrees)
+kolid setup all --project
+kolid setup agy --http 3847
+kolid setup all --dry-run
+```
+
+> `kolid setup` merges only `mcpServers.kolid` using zero-destructive atomic writes (preserves existing servers, tokens, and file permissions; aborts on invalid JSON, conflict markers, or symlinks).
+
 ## 1. Skills Included (All `< 75` lines to stay well inside `agy`'s 20k budget)
 - `skills/kolid/SKILL.md` — Core 5 MCP tools & hard rules
 - `skills/kolid-slice/SKILL.md` — Matt Pocock vertical tracer-bullet slicing

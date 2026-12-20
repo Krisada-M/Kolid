@@ -103,9 +103,13 @@ export async function runCli(
       process.stderr.write("Usage: kolid baseline merge <base> <ours> <theirs> [path]\n");
       return 1;
     }
+    case "setup": {
+      const { runSetupCommand } = await import("./commands/setup.js");
+      return runSetupCommand(rest, cwd);
+    }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, baseline\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, baseline, setup\n`,
       );
       return 1;
   }

@@ -242,9 +242,29 @@ export function writeFileAtomic(filePath: string, content: string): void {
   const base = path.basename(filePath);
   fs.mkdirSync(dir, { recursive: true });
 
+  let existingMode: number | undefined;
+  try {
+    existingMode = fs.statSync(filePath).mode & 0o777;
+  } catch (err) {
+    if (
+      !(
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { code?: unknown }).code === "ENOENT"
+      )
+    ) {
+      throw err;
+    }
+  }
+
   const tmpPath = path.join(dir, `.${base}.kolid-tmp-${process.pid}-${Date.now()}`);
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx" });
+    fs.writeFileSync(tmpPath, content, {
+      encoding: "utf8",
+      flag: "wx",
+      ...(existingMode !== undefined ? { mode: existingMode } : {}),
+    });
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     try {

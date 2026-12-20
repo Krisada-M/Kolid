@@ -401,7 +401,11 @@ export class TsDomainProvider implements DomainProvider {
       const lineText = lines[i] ?? "";
       const lineNo = i + 1;
       if (nonCallLines.has(lineNo)) continue;
-      if (/^\s*(import|export\s+(?:async\s+)?function|function|class)\b/.test(lineText)) continue;
+      if (/^\s*import\b/.test(lineText)) continue;
+      const scanLineText = lineText.replace(
+        /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class)\s+[A-Za-z_$][\w$]*\s*(?:<[^>]*>\s*)?(?:\([^)]*\))?(?:\s*:\s*[^{]+)?/,
+        "",
+      );
 
       let enclosingUri = fileUri;
       for (const scope of declScopes) {
@@ -412,7 +416,7 @@ export class TsDomainProvider implements DomainProvider {
 
       let m: RegExpExecArray | null;
       callRegex.lastIndex = 0;
-      while ((m = callRegex.exec(lineText)) !== null) {
+      while ((m = callRegex.exec(scanLineText)) !== null) {
         const callee = m[1];
         if (callee === undefined || KEYWORDS.has(callee)) continue;
 

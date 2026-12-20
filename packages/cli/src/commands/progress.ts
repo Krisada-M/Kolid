@@ -249,7 +249,7 @@ export function createIndexProgressRenderer(
         `${pulseColor}${pulse}${cReset}  ${cBold}kolid${cReset}${cDim}·commit${cReset}    ` +
         `${ribbon.rendered}  ${cEmerald}100%${cReset} ${cDim}locking WAL · ${elapsed}${cReset}`;
       line2 =
-        `  ${cDim}╰─ ${nodes} nodes · ${edges} edges · ${latestEvent.indexedFiles ?? latestEvent.completed} files -> sqlite${cReset}`;
+        `  ${cDim}╰─ nodes ${nodes} · edges ${edges} · ${latestEvent.indexedFiles ?? latestEvent.completed} files -> sqlite${cReset}`;
     }
 
     if (drawnLines === 0) {

@@ -70,7 +70,17 @@ kolid baseline merge <base:%O> <ours:%A> <theirs:%B> [path:%P]
 
 > `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วนการรัน `sarif.tools` จาก `kolid.json` อัตโนมัติอยู่ใน `kolid hook stop`
 
-### 4. MCP Server (5 Read-Only Tools)
+### 4. ติดตั้ง Skills & MCP เข้า `omp` และ `agy`
+```bash
+kolid setup omp              # ~/.omp/agent/skills/kolid* + ~/.omp/agent/mcp.json
+kolid setup agy              # ~/.gemini/config/skills/kolid* + ~/.gemini/config/mcp_config.json
+kolid setup all              # ติดตั้งทั้งคู่ในคำสั่งเดียว
+kolid setup all --project    # ติดตั้งเฉพาะในโปรเจกต์ปัจจุบัน (.omp/, .mcp.json, .agents/)
+kolid setup agy --http 3847  # ตั้งค่าใช้ Shared Stateless HTTP MCP สำหรับ /swarm
+kolid setup all --dry-run    # ตรวจแผนโดยไม่เขียนไฟล์
+```
+
+### 5. MCP Server (5 Read-Only Tools)
 ```bash
 kolid mcp
 ```
@@ -84,7 +94,7 @@ kolid mcp
 
 *(โมดูล HTTP MCP server `startStatelessMcpHttpServer` มีอยู่ใน `@kolid/mcp` แล้ว แต่ยังไม่ต่อ flag `--http` ใน CLI)*
 
-### 5. Hooks & Agent Skill
+### 6. Hooks & Agent Skill
 ```bash
 kolid hook pre-tool                                      # บล็อกการแก้ protected paths (exit 2)
 kolid hook stop                                          # รัน SARIF ratchet gate จาก kolid.json พร้อม anti-loop guard
