@@ -1,0 +1,33 @@
+{
+  "$schema": "./kolid.schema.json",
+  "version": 1,
+  "baseRef": "origin/main",
+  "cache": {
+    "maxBaseSnapshots": 3,
+    "maxFileBytes": 2097152,
+    "maxJsonBytes": 524288
+  },
+  "domains": {
+    "ts": true,
+    "rust": false,
+    "sql": false,
+    "json": true
+  },
+  "protectedPaths": [
+    ".env",
+    ".env.*",
+    ".kolid/baseline.sarif",
+    ".github/workflows/**",
+    ".claude/settings.json"
+  ],
+  "sarif": {
+    "baselinePath": ".kolid/baseline.sarif",
+    "failOnSeverity": "error",
+    "tools": []
+  },
+  "hooks": {
+    "preToolBudgetMs": 40,
+    "postToolBudgetMs": 300,
+    "stopMaxRetries": 2
+  }
+}

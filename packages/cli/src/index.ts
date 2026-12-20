@@ -49,8 +49,22 @@ export async function runCli(
       return out.exitCode;
     }
     case "mcp": {
+      const httpIdx = rest.indexOf("--http");
+      const http = httpIdx >= 0;
+      let port: number | undefined;
+      if (http) {
+        const nextArg = rest[httpIdx + 1];
+        if (nextArg !== undefined && !nextArg.startsWith("-")) {
+          const parsed = Number(nextArg);
+          if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+            process.stderr.write(`kolid mcp: invalid port "${nextArg}"\n`);
+            return 1;
+          }
+          port = parsed;
+        }
+      }
       const { runMcpCommand } = await import("./commands/query-cmds.js");
-      await runMcpCommand(cwd);
+      await runMcpCommand(cwd, { http, port });
       return 0;
     }
     case "check": {

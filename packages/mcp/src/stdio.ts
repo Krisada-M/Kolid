@@ -155,29 +155,67 @@ export function handleMcpJsonRpcRequest(
 
 /**
  * Start a line-delimited JSON-RPC 2.0 stdio MCP server (`kolid mcp`).
+ * Resolves once stdin closes so callers can safely await the server lifecycle.
  */
-export function startMcpStdioServer(ctx: McpServerContext): void {
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) return;
-    let parsed: JsonRpcRequest;
-    try {
-      parsed = JSON.parse(trimmed) as JsonRpcRequest;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const errResp: JsonRpcResponse = {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: `Parse error: ${msg}` },
-      };
-      process.stdout.write(JSON.stringify(errResp) + "\n");
-      return;
-    }
+export function startMcpStdioServer(ctx: McpServerContext): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let settled = false;
 
-    const response = handleMcpJsonRpcRequest(ctx, parsed);
-    if (response !== undefined) {
-      process.stdout.write(JSON.stringify(response) + "\n");
-    }
+    const cleanup = () => {
+      process.stdin.off("end", onEnd);
+      process.stdin.off("error", onError);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rl.close();
+      reject(err);
+    };
+
+    const onEnd = () => {
+      rl.close();
+    };
+
+    const onError = (err: Error) => {
+      fail(err);
+    };
+
+    rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) return;
+      let parsed: JsonRpcRequest;
+      try {
+        parsed = JSON.parse(trimmed) as JsonRpcRequest;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const errResp: JsonRpcResponse = {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: `Parse error: ${msg}` },
+        };
+        process.stdout.write(JSON.stringify(errResp) + "\n");
+        return;
+      }
+
+      const response = handleMcpJsonRpcRequest(ctx, parsed);
+      if (response !== undefined) {
+        process.stdout.write(JSON.stringify(response) + "\n");
+      }
+    });
+
+    rl.once("close", finish);
+    rl.once("error", fail);
+    process.stdin.once("end", onEnd);
+    process.stdin.once("error", onError);
   });
 }

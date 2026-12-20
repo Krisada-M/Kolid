@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
-import { invokeKolidMcpTool, startMcpStdioServer } from "@kolid/mcp";
+import {
+  invokeKolidMcpTool,
+  startMcpStdioServer,
+  startStatelessMcpHttpServer,
+} from "@kolid/mcp";
 import { reconcileWorktree } from "@kolid/store";
 import { resolveWorktreeStorePaths } from "./graph-paths.js";
-import { createDefaultDomainRegistry } from "./index-cmd.js";
 
 async function ensureFreshOverlay(cwd: string) {
   const paths = await resolveWorktreeStorePaths(cwd);
@@ -11,6 +14,7 @@ async function ensureFreshOverlay(cwd: string) {
       `Base store not found at ${paths.baseDbPath}. Run 'kolid index' first.`,
     );
   }
+  const { createDefaultDomainRegistry } = await import("./index-cmd.js");
   const registry = await createDefaultDomainRegistry();
   await reconcileWorktree({
     worktreeRoot: paths.worktreeRoot,
@@ -73,11 +77,38 @@ export async function runStatusCommand(cwd: string): Promise<{ exitCode: 0; stdo
   return { exitCode: 0, stdout: res.text };
 }
 
-export async function runMcpCommand(cwd: string): Promise<void> {
+export interface RunMcpOptions {
+  http?: boolean | undefined;
+  port?: number | undefined;
+}
+
+export async function runMcpCommand(cwd: string, options: RunMcpOptions = {}): Promise<void> {
   const paths = await ensureFreshOverlay(cwd);
-  startMcpStdioServer({
+  const ctx = {
     worktreeRoot: paths.worktreeRoot,
     baseDbPath: paths.baseDbPath,
     deltaDbPath: paths.deltaDbPath,
-  });
+  };
+
+  if (options.http === true) {
+    const started = await startStatelessMcpHttpServer({
+      host: "127.0.0.1",
+      port: options.port ?? 0,
+      resolveContext: () => ctx,
+    });
+    process.stderr.write(`[kolid mcp] listening on ${started.url}\n`);
+
+    await new Promise<void>((resolve) => {
+      const shutdown = () => {
+        process.off("SIGINT", shutdown);
+        process.off("SIGTERM", shutdown);
+        started.server.close(() => resolve());
+      };
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
+    });
+    return;
+  }
+
+  await startMcpStdioServer(ctx);
 }
