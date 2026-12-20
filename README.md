@@ -1,13 +1,120 @@
-# Kolid — Project Documentation Pack (v0.1 → v1.0)
+# Kolid
 
 > **Mission:** ยุบสคริปต์ 4 เครื่องมือ (`codegraph` + `gitnexus` + `cgc` + `graft`) และ KSD v1 (`ksd-engineering` + `ksd-intelligence`) ให้เหลือ **Deterministic Engineering Control Plane ตัวเดียว** บน Clean-Room Monorepo (Node.js 22.5+ / `node:sqlite` + WASM) ที่รองรับ **TypeScript, Rust, SQL, JSON** แบบไม่เพี้ยนตอนสลับ branch/worktree
 
-## สารบัญเอกสารในแพ็กนี้
+## ความต้องการของระบบ
+- **Node.js `>= 22.5.0`** (ใช้ `node:sqlite` ในตัว, zero native addons, zero runtime dependencies)
+- รองรับ **Bun `1.4+`** สำหรับรัน CLI ได้เช่นกัน
+
+## ติดตั้ง (Global CLI)
+
+```bash
+# ติดตั้งตรงจาก GitHub (npm 12+ ต้องใส่ --allow-git=root และ --allow-scripts=kolid)
+npm install -g --allow-git=root --allow-scripts=kolid github:Krisada-M/Kolid
+```
+
+> หมายเหตุสำหรับ npm 12+: หากมีคำเตือน `allow-scripts` ท้าย log หลังติดตั้ง ถือเป็นปกติ เพราะ npm รัน `prepare` (`node scripts/build-npm.mjs`) ตอน clone→pack เสร็จแล้วและไม่รันซ้ำตอนแตก tarball
+
+ถอนการติดตั้ง:
+```bash
+npm uninstall -g kolid
+```
+
+ติดตั้งจากเครื่องที่ clone repo ไว้ (สำหรับพัฒนา):
+```bash
+pnpm install
+pnpm build:npm
+npm install -g .
+```
+
+## วิธีใช้งาน
+
+### 1. เริ่มต้นในโปรเจกต์
+```bash
+cd /path/to/your-project
+
+# สร้าง kolid.json และผูก PreToolUse hook เข้า .claude/settings.json
+# (abort ทันทีถ้าเจอ symlink, JSON เสีย หรือ merge conflict markers)
+kolid init
+
+# สร้าง Base Store (รองรับ TS/JS, Rust, SQL, JSON; อัตโนมัติย้ายออกจาก WSL2 /mnt/* ไป $XDG_CACHE_HOME)
+kolid index
+```
+
+ดูตัวอย่างการตั้งค่าได้ที่ `kolid.example.json` (schema: `kolid.schema.json`)
+
+### 2. วิเคราะห์กราฟโค้ด
+```bash
+# ดูสถานะ Base Store / Delta Overlay / tombstones / ไฟล์ที่ parse ไม่ผ่าน
+kolid status
+
+# ดูผลกระทบย้อนกลับ (upstream blast radius) พร้อม provenance, confidence และ risk (LOW/MEDIUM/HIGH/UNKNOWN)
+kolid impact <symbol-or-path>
+# ตัวอย่าง: kolid impact sql://table/users
+
+# สรุปผลกระทบจากการเปลี่ยนแปลงใน worktree ปัจจุบันเทียบกับ Base Store
+kolid diff
+```
+
+### 3. SARIF 2.1.0 One-Way Ratchet & Git Merge Driver
+```bash
+# ตรวจไฟล์ SARIF เทียบกับ baseline (บล็อกเฉพาะ finding ใหม่ และหด baseline อัตโนมัติเมื่อของเก่าหาย)
+kolid check --input report.sarif --ratchet
+
+# ระบุ baseline path / severity / อัปเดต baseline
+kolid check --input report.sarif --baseline .kolid/baseline.sarif --fail-on error --update-baseline
+
+# Git merge driver สำหรับรวม .kolid/baseline.sarif (O ∩ A ∩ B)
+kolid baseline merge <base:%O> <ours:%A> <theirs:%B> [path:%P]
+```
+
+> `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วนการรัน `sarif.tools` จาก `kolid.json` อัตโนมัติอยู่ใน `kolid hook stop`
+
+### 4. MCP Server (5 Read-Only Tools)
+```bash
+kolid mcp
+```
+
+เปิด MCP server ผ่าน stdio (JSON-RPC 2.0) โดยมี 5 tools (ทุกตัวเป็น read-only):
+- `kolid_explore` (`query` หรือ `filePath`) — ค้นหา symbol หรือดู File API Skeleton
+- `kolid_impact` (`target`, `maxDepth`) — ดู blast radius พร้อม `provenance` และ `confidence`
+- `kolid_diff` — สรุปผลกระทบจากไฟล์ที่แก้ใน delta overlay
+- `kolid_check` — ตรวจ import cycles (Tarjan SCC)
+- `kolid_status` — ดูจำนวน base/delta/tombstones และ `failedFiles`
+
+*(โมดูล HTTP MCP server `startStatelessMcpHttpServer` มีอยู่ใน `@kolid/mcp` แล้ว แต่ยังไม่ต่อ flag `--http` ใน CLI)*
+
+### 5. Hooks & Agent Skill
+```bash
+kolid hook pre-tool                                      # บล็อกการแก้ protected paths (exit 2)
+kolid hook stop                                          # รัน SARIF ratchet gate จาก kolid.json พร้อม anti-loop guard
+kolid hook post-tool                                     # fail-open hook (exit 0)
+kolid hook worktree-remove [cacheRoot] <worktreeHash>    # ลบ delta.db ของ worktree ที่ปิดแล้ว
+```
+
+- **Agent Skill:** `skills/kolid/SKILL.md`
+- **Learnings (Synthetic Scars):** บันทึกบทเรียนที่ `.kolid/learnings/*.md` ด้วยฟิลด์ `touches:`, `Wound:`, `Trap:`, `Reflex:`
+
+## การพัฒนา & ตรวจสอบ (Monorepo)
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm test:invariants
+pnpm build:npm      # bundle code-split ESM ลง dist/npm/ (zero non-builtin deps)
+pnpm pack:npm       # สร้างไฟล์ kolid-<version>.tgz
+```
+
+CI workflow (`.github/workflows/kolid-gate.yml`) จะรัน `typecheck`, `test`, `test:invariants`, `build:npm`, smoke test ติดตั้งจาก `.tgz` และสร้าง GitHub Release อัตโนมัติเมื่อ push tag `v*`
+
+## สารบัญเอกสาร
 
 | ไฟล์ | เนื้อหา |
 | :--- | :--- |
-| `AGENTS.md` | Agent Operating Map (~65 บรรทัด) สำหรับวางที่ root ของ repo |
-| `GLOSSARY.md` | Ubiquitous Language (นิยามศัพท์กลางของ Kolid ที่ห้ามใช้ปนกัน) |
+| `AGENTS.md` | Agent Operating Map และ Architecture Boundaries |
+| `GLOSSARY.md` | Ubiquitous Language (นิยามศัพท์กลางของ Kolid) |
+| `V1_WIRING_GUIDE.md` | คู่มือการต่อสาย Tickets #2–#6 |
 | `docs/SPEC.md` | Final Architecture & Engineering Specification (v0.1 → v1.0) |
 | `docs/MULTI_BRANCH_AND_MERGE_SPEC.md` | สเปก + Pseudocode ของ `reconcileWorktree()` และ Pure Custom Git Merge Driver |
 | `docs/ALGORITHMS.md` | สรุปอัลกอริทึมทั้งหมดแยกตามเลเยอร์พร้อม Time Complexity |
@@ -19,9 +126,3 @@
 | `docs/adr/0003-pure-ts-policy-and-pragmatic-v01.md` | ADR-0003: Pure TS Policy, Compact MCP Output และ Scope Discipline |
 | `kolid.schema.json` | Strict JSON Schema สำหรับไฟล์ `kolid.json` |
 | `kolid.example.json` | ตัวอย่างไฟล์ตั้งค่า `kolid.json` สำหรับโปรเจกต์ TS + Rust + SQL + JSON |
-
-## จุดเริ่มต้นแนะนำ (48 ชั่วโมงแรก)
-
-1. สร้าง Clean-Room Monorepo ใหม่แล้ววาง `AGENTS.md`, `GLOSSARY.md`, `docs/` และ `kolid.schema.json` ลงที่ root
-2. เริ่มทำ **Ticket #1** ใน `docs/tickets/v0.1-tracer-bullets.md` ด้วย TDD (Red → Green → Refactor)
-3. Dogfood `kolid hook` และ `kolid check --ratchet` กับตัว repo `kolid` เองทันทีที่จบ Ticket #2
