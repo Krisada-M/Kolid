@@ -17,11 +17,12 @@ export async function runCli(
       return runHookCommand(rest, cwd);
     case "init": {
       const { runInitCommand } = await import("./commands/init.js");
-      return runInitCommand(cwd);
+      return runInitCommand(cwd, { claude: rest.includes("--claude") });
     }
     case "index": {
       const { runIndexCommand } = await import("./commands/index-cmd.js");
-      const out = await runIndexCommand(cwd);
+      const noProgress = rest.includes("--no-progress") || rest.includes("--quiet");
+      const out = await runIndexCommand(cwd, { progress: !noProgress });
       process.stdout.write(out.stdout);
       return out.exitCode;
     }

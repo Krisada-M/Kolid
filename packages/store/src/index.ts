@@ -25,7 +25,13 @@ export {
 export type { WriteFileRecordMeta } from "./writer.js";
 
 export { buildBaseStore, reconcileWorktree } from "./reconcile.js";
-export type { ExtractFileFn, ReconcileOptions, ReconcileReport } from "./reconcile.js";
+export type {
+  ExtractFileFn,
+  IndexProgressEvent,
+  IndexProgressPhase,
+  ReconcileOptions,
+  ReconcileReport,
+} from "./reconcile.js";
 
 export { UnifiedReadView } from "./read-view.js";
 export type {

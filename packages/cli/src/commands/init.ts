@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   buildDefaultKolidConfig,
@@ -8,13 +9,24 @@ import {
   writeFileAtomic,
 } from "@kolid/harness";
 
-export function runInitCommand(cwd: string = process.cwd()): number {
-  const settingsPath = path.join(cwd, ".claude", "settings.json");
+export interface RunInitOptions {
+  claude?: boolean | undefined;
+}
+
+export function runInitCommand(
+  cwd: string = process.cwd(),
+  options: RunInitOptions = {},
+): number {
+  const claudeDir = path.join(cwd, ".claude");
+  const settingsPath = path.join(claudeDir, "settings.json");
   const kolidConfigPath = path.join(cwd, "kolid.json");
+  const configureClaude = options.claude === true || fs.existsSync(claudeDir);
 
   try {
     // 1. Validate existing user configs FIRST before writing anything.
-    const existingSettings = readSafeJsonObject(settingsPath);
+    const existingSettings = configureClaude
+      ? readSafeJsonObject(settingsPath)
+      : { exists: false as const };
     const existingKolid = readSafeJsonObject(kolidConfigPath);
 
     let nextKolidContent: string | null = null;
@@ -40,16 +52,26 @@ export function runInitCommand(cwd: string = process.cwd()): number {
       nextKolidContent = serialized;
     }
 
-    const mergedSettings = mergeClaudeSettings(existingSettings.exists ? existingSettings.data : {}, cwd);
-    const nextSettingsContent = `${JSON.stringify(mergedSettings, null, 2)}\n`;
+    let nextSettingsContent: string | null = null;
+    if (configureClaude) {
+      const mergedSettings = mergeClaudeSettings(
+        existingSettings.exists ? existingSettings.data : {},
+        cwd,
+      );
+      nextSettingsContent = `${JSON.stringify(mergedSettings, null, 2)}\n`;
+    }
 
     // 2. Commit writes atomically only after every check succeeded.
     if (nextKolidContent !== null) {
       writeFileAtomic(kolidConfigPath, nextKolidContent);
     }
-    writeFileAtomic(settingsPath, nextSettingsContent);
+    if (nextSettingsContent !== null) {
+      writeFileAtomic(settingsPath, nextSettingsContent);
+      process.stdout.write("kolid init: configured kolid.json and .claude/settings.json\n");
+    } else {
+      process.stdout.write("kolid init: configured kolid.json\n");
+    }
 
-    process.stdout.write("kolid init: configured kolid.json and .claude/settings.json\n");
     return 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

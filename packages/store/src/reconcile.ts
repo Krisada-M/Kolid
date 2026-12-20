@@ -403,12 +403,27 @@ export async function reconcileWorktree(
 /**
  * Full build of a Base Store from disk files (used by `kolid index`).
  */
+export type IndexProgressPhase = "discover" | "extract" | "commit" | "done";
+
+export interface IndexProgressEvent {
+  phase: IndexProgressPhase;
+  completed: number;
+  total: number;
+  currentPath?: string | undefined;
+  domainId?: string | undefined;
+  indexedFiles?: number | undefined;
+  failedFiles?: number | undefined;
+  nodesCount?: number | undefined;
+  edgesCount?: number | undefined;
+}
+
 export async function buildBaseStore(options: {
   repoRoot: string;
   baseDbPath: string;
   extractFile: ExtractFileFn;
   ignoreDirs?: readonly string[] | undefined;
   maxFileBytes?: number | undefined;
+  onProgress?: ((event: IndexProgressEvent) => void) | undefined;
 }): Promise<{ indexedFiles: number; failedFiles: number; retriedRefs: number }> {
   const root = resolve(options.repoRoot);
   const maxFileBytes = options.maxFileBytes ?? 2 * 1024 * 1024;
@@ -424,6 +439,9 @@ export async function buildBaseStore(options: {
     ],
   );
 
+  const emitProgress = options.onProgress;
+  emitProgress?.({ phase: "discover", completed: 0, total: 0 });
+
   const filePaths: string[] = [];
   async function walk(dir: string): Promise<void> {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -434,10 +452,22 @@ export async function buildBaseStore(options: {
         await walk(full);
       } else if (entry.isFile()) {
         filePaths.push(toCanonicalPosixPath(relative(root, full)));
+        if (filePaths.length % 20 === 0) {
+          emitProgress?.({
+            phase: "discover",
+            completed: filePaths.length,
+            total: filePaths.length,
+          });
+        }
       }
     }
   }
   await walk(root);
+  emitProgress?.({
+    phase: "discover",
+    completed: filePaths.length,
+    total: filePaths.length,
+  });
 
   const extractedList: Array<{
     extracted: ExtractedFileResult;
@@ -446,27 +476,74 @@ export async function buildBaseStore(options: {
     sizeBytes: number;
   }> = [];
 
-  for (const relPath of filePaths) {
-    const absPath = resolve(root, relPath);
-    const stat = await lstat(absPath);
-    if (!stat.isFile() || stat.size > maxFileBytes) continue;
-    const buf = await readFile(absPath);
-    if (isBinaryBuffer(buf)) continue;
-    const extracted = await options.extractFile({
-      repoRoot: root,
-      relativePath: relPath,
-      sourceText: buf.toString("utf8"),
-      sizeBytes: stat.size,
-    });
-    if (extracted !== undefined) {
-      extractedList.push({
-        extracted,
-        contentHash: hashContent(buf),
-        mtimeMs: Math.trunc(stat.mtimeMs),
-        sizeBytes: stat.size,
+  let totalNodes = 0;
+  let totalEdges = 0;
+  const totalFiles = filePaths.length;
+  const BATCH_SIZE = 16;
+
+  for (let batchStart = 0; batchStart < totalFiles; batchStart += BATCH_SIZE) {
+    const batch = filePaths.slice(batchStart, batchStart + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (relPath) => {
+        const absPath = resolve(root, relPath);
+        const stat = await lstat(absPath);
+        if (!stat.isFile() || stat.size > maxFileBytes) {
+          return { relPath, item: undefined };
+        }
+        const buf = await readFile(absPath);
+        if (isBinaryBuffer(buf)) {
+          return { relPath, item: undefined };
+        }
+        const extracted = await options.extractFile({
+          repoRoot: root,
+          relativePath: relPath,
+          sourceText: buf.toString("utf8"),
+          sizeBytes: stat.size,
+        });
+        if (extracted === undefined) {
+          return { relPath, item: undefined };
+        }
+        return {
+          relPath,
+          item: {
+            extracted,
+            contentHash: hashContent(buf),
+            mtimeMs: Math.trunc(stat.mtimeMs),
+            sizeBytes: stat.size,
+          },
+        };
+      }),
+    );
+
+    for (let i = 0; i < batchResults.length; i++) {
+      const res = batchResults[i]!;
+      const completed = batchStart + i + 1;
+      if (res.item !== undefined) {
+        totalNodes += res.item.extracted.nodes.length;
+        totalEdges += res.item.extracted.edges.length;
+        extractedList.push(res.item);
+      }
+      emitProgress?.({
+        phase: "extract",
+        completed,
+        total: totalFiles,
+        currentPath: res.relPath,
+        domainId: res.item?.extracted.domainId,
+        indexedFiles: extractedList.length,
+        nodesCount: totalNodes,
+        edgesCount: totalEdges,
       });
     }
   }
+
+  emitProgress?.({
+    phase: "commit",
+    completed: extractedList.length,
+    total: extractedList.length,
+    indexedFiles: extractedList.length,
+    nodesCount: totalNodes,
+    edgesCount: totalEdges,
+  });
 
   const db = openWritableDb(options.baseDbPath, false);
   try {
@@ -495,6 +572,16 @@ export async function buildBaseStore(options: {
           insertedAllNodes[0]!.fileId,
         );
       }
+    });
+
+    emitProgress?.({
+      phase: "done",
+      completed: extractedList.length,
+      total: extractedList.length,
+      indexedFiles: extractedList.length,
+      failedFiles,
+      nodesCount: totalNodes,
+      edgesCount: totalEdges,
     });
 
     return {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { resolveDistToSourceFile, resolveWorkspaceSpecifier } from "./workspace-resolver.js";
 
 export interface TsPathAliases {
   baseUrl: string;
@@ -7,6 +8,7 @@ export interface TsPathAliases {
 }
 
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
+const aliasCache = new Map<string, TsPathAliases | null>();
 
 function stripJsonComments(raw: string): string {
   return raw
@@ -14,31 +16,73 @@ function stripJsonComments(raw: string): string {
     .replace(/(^|\s)\/\/.*$/gm, "");
 }
 
-export function loadTsPathAliases(repoRoot: string): TsPathAliases | undefined {
-  const tsconfigPath = join(repoRoot, "tsconfig.json");
-  if (!existsSync(tsconfigPath)) return undefined;
+function readTsconfigPathsRecursive(
+  tsconfigPath: string,
+  visited = new Set<string>(),
+): TsPathAliases | undefined {
+  const absConfig = resolve(tsconfigPath);
+  if (visited.has(absConfig) || !existsSync(absConfig)) return undefined;
+  visited.add(absConfig);
+
   try {
-    const raw = readFileSync(tsconfigPath, "utf8");
+    const raw = readFileSync(absConfig, "utf8");
     const parsed = JSON.parse(stripJsonComments(raw)) as {
+      extends?: string;
       compilerOptions?: {
         baseUrl?: string;
         paths?: Record<string, string[]>;
       };
     };
+
+    const configDir = dirname(absConfig);
     const co = parsed.compilerOptions;
-    if (co?.paths === undefined) return undefined;
-    return {
-      baseUrl: resolve(repoRoot, co.baseUrl ?? "."),
-      paths: co.paths,
-    };
+    if (co?.paths !== undefined) {
+      return {
+        baseUrl: resolve(configDir, co.baseUrl ?? "."),
+        paths: co.paths,
+      };
+    }
+
+    if (typeof parsed.extends === "string" && parsed.extends.startsWith(".")) {
+      const parentPath = resolve(configDir, parsed.extends);
+      return readTsconfigPathsRecursive(
+        parentPath.endsWith(".json") ? parentPath : `${parentPath}.json`,
+        visited,
+      );
+    }
   } catch {
     return undefined;
   }
+  return undefined;
+}
+
+export function loadTsPathAliases(repoRoot: string): TsPathAliases | undefined {
+  const absRoot = resolve(repoRoot);
+  if (aliasCache.has(absRoot)) {
+    return aliasCache.get(absRoot) ?? undefined;
+  }
+
+  const aliases =
+    readTsconfigPathsRecursive(join(absRoot, "tsconfig.json")) ??
+    readTsconfigPathsRecursive(join(absRoot, "tsconfig.base.json"));
+
+  aliasCache.set(absRoot, aliases ?? null);
+  return aliases;
+}
+
+export function clearTsAliasCache(): void {
+  aliasCache.clear();
 }
 
 function resolveCandidateFile(repoRoot: string, absBase: string): string | undefined {
+  // Map relative `../packages/foo/dist/index.js` imports back to `src/index.ts` when available
+  const mappedFromDist = resolveDistToSourceFile(repoRoot, absBase);
+  if (mappedFromDist !== undefined) {
+    return mappedFromDist;
+  }
+
   const stripped = absBase.replace(/\.(js|jsx|mjs|cjs)$/, "");
-  const candidates = [absBase, stripped, ...TS_EXTENSIONS.map((ext) => stripped + ext)];
+  const candidates = [stripped, ...TS_EXTENSIONS.map((ext) => stripped + ext), absBase];
   for (const c of candidates) {
     if (existsSync(c)) {
       return relative(repoRoot, c).replaceAll("\\", "/");
@@ -81,5 +125,6 @@ export function resolveTsImportPath(
     }
   }
 
-  return undefined;
+  // Fallback to pnpm/npm workspace package resolution (e.g. @kolid/sarif, @kolid/kernel/graph-types)
+  return resolveWorkspaceSpecifier(repoRoot, specifier);
 }

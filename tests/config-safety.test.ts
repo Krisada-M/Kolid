@@ -150,4 +150,25 @@ describe("kolid init zero-destructive config safety", () => {
     };
     assert.equal(mergedAgain.hooks.PreToolUse.length, 1, "Hook registration must be idempotent");
   });
+
+  it("creates only kolid.json when .claude directory is absent unless --claude is passed", () => {
+    const repo = makeTempRepo();
+
+    const first = runInit(repo);
+    assert.equal(first.status, 0, `Expected kolid init to succeed, stderr=${first.stderr}`);
+    assert.equal(fs.existsSync(path.join(repo, "kolid.json")), true);
+    assert.equal(
+      fs.existsSync(path.join(repo, ".claude")),
+      false,
+      "kolid init must not create untracked .claude/ when .claude does not exist",
+    );
+
+    const withClaude = spawnSync(process.execPath, [CLI_BIN, "init", "--claude"], {
+      cwd: repo,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(withClaude.status, 0);
+    assert.equal(fs.existsSync(path.join(repo, ".claude", "settings.json")), true);
+  });
 });

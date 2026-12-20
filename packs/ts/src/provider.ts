@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type {
   CanonicalEdge,
   CanonicalNode,
@@ -6,7 +8,7 @@ import type {
   ExtractedFileResult,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
-import { loadTsPathAliases, resolveTsImportPath } from "./tsconfig-paths.js";
+import { loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
 
 const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"] as const;
 
@@ -26,6 +28,26 @@ function makeSymbolUri(relPath: string, name: string): string {
   return `ts://${relPath}#${name}`;
 }
 
+function lineNumberAt(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === "\n") line++;
+  }
+  return line;
+}
+
+function effectiveMatchStart(text: string, matchIndex: number): number {
+  return text[matchIndex] === "\n" ? matchIndex + 1 : matchIndex;
+}
+
+function markLineSpan(maskedLines: Set<number>, text: string, startOffset: number, endOffset: number): void {
+  const startLine = lineNumberAt(text, startOffset);
+  const endLine = lineNumberAt(text, endOffset);
+  for (let ln = startLine; ln <= endLine; ln++) {
+    maskedLines.add(ln);
+  }
+}
+
 function extractSqlTableRefsFromLiteral(sqlText: string): string[] {
   const tables = new Set<string>();
   const re = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?/gi;
@@ -35,6 +57,91 @@ function extractSqlTableRefsFromLiteral(sqlText: string): string[] {
     if (tbl !== undefined) tables.add(tbl.toLowerCase());
   }
   return [...tables];
+}
+
+function parseNamedSpecifiers(raw: string): Array<{ importedName: string; localName: string }> {
+  const out: Array<{ importedName: string; localName: string }> = [];
+  const withoutComments = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const part of withoutComments.split(",")) {
+    const cleaned = part.trim().replace(/^type\s+/, "");
+    if (cleaned.length === 0) continue;
+    const [importedRaw, aliasRaw] = cleaned.split(/\s+as\s+/);
+    const importedName = (importedRaw ?? "").trim();
+    const localName = (aliasRaw ?? importedName).trim();
+    if (importedName.length === 0 || localName.length === 0) continue;
+    out.push({ importedName, localName });
+  }
+  return out;
+}
+
+/**
+ * Collect exported runtime symbol names from a target TS/JS module (following nested
+ * `export { ... } from` and `export * from` recursively with cycle protection)
+ * so `export * from "./mod.js"` barrels synthesize symbol-level `reexports` edges.
+ */
+function collectExportedSymbolsFromFile(
+  repoRoot: string,
+  targetRelPath: string,
+  aliases: TsPathAliases | undefined,
+  visited = new Set<string>(),
+): string[] {
+  if (visited.has(targetRelPath)) return [];
+  visited.add(targetRelPath);
+
+  const absPath = resolve(repoRoot, targetRelPath);
+  if (!existsSync(absPath)) return [];
+
+  let text: string;
+  try {
+    text = readFileSync(absPath, "utf8").replaceAll("\r\n", "\n");
+  } catch {
+    return [];
+  }
+
+  const symbols = new Set<string>();
+
+  // Direct exported functions, classes, consts, enums
+  const directDeclRe =
+    /(?:^|\n)\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = directDeclRe.exec(text)) !== null) {
+    if (m[1] !== undefined) symbols.add(m[1]);
+  }
+
+  // Named re-exports: `export { a, b as c } from "./sub.js"`
+  const namedReexportRe =
+    /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
+  while ((m = namedReexportRe.exec(text)) !== null) {
+    const specs = parseNamedSpecifiers(m[1] ?? "");
+    for (const s of specs) {
+      symbols.add(s.localName);
+    }
+  }
+
+  // Local export list: `export { a, b as c };`
+  const localExportListRe = /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*;?/g;
+  while ((m = localExportListRe.exec(text)) !== null) {
+    const tailAfter = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
+    if (/^\s*from\b/.test(tailAfter)) continue;
+    for (const s of parseNamedSpecifiers(m[1] ?? "")) {
+      symbols.add(s.localName);
+    }
+  }
+
+  // Nested `export * from "./sub.js"`
+  const starReexportRe =
+    /(?:^|\n)\s*export\s+\*\s+from\s+["']([^"']+)["']/g;
+  while ((m = starReexportRe.exec(text)) !== null) {
+    const subSpec = m[1] ?? "";
+    const subFile = resolveTsImportPath(repoRoot, targetRelPath, subSpec, aliases);
+    if (subFile !== undefined) {
+      for (const sym of collectExportedSymbolsFromFile(repoRoot, subFile, aliases, visited)) {
+        symbols.add(sym);
+      }
+    }
+  }
+
+  return [...symbols];
 }
 
 export class TsDomainProvider implements DomainProvider {
@@ -47,72 +154,75 @@ export class TsDomainProvider implements DomainProvider {
 
   extract(ctx: DomainExtractContext): ExtractedFileResult {
     const aliases = loadTsPathAliases(ctx.repoRoot);
-    const lines = ctx.sourceText.replaceAll("\r\n", "\n").split("\n");
+    const normalizedText = ctx.sourceText.replaceAll("\r\n", "\n");
+    const lines = normalizedText.split("\n");
 
     const nodes: CanonicalNode[] = [];
     const edges: CanonicalEdge[] = [];
     const unresolvedRefs: UnresolvedRefInput[] = [];
     const fileUri = makeFileUri(ctx.relativePath);
+    const nonCallLines = new Set<number>();
 
-    // 1. Parse explicit imports (prevents duplicate-name collision & unimported false links)
+    // 1. Parse explicit single-line & multiline imports (named, default, namespace)
     const importsByLocal = new Map<string, ParsedImport>();
-    const importRegex = /^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+["']([^"']+)["']/;
-    const defaultImportRegex = /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/;
+    const namedImportRe =
+      /(?:^|\n)\s*import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
+    const defaultImportRe =
+      /(?:^|\n)\s*import\s+(?:type\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/g;
+    const namespaceImportRe =
+      /(?:^|\n)\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/g;
 
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i] ?? "";
-      const lineNo = i + 1;
+    let match: RegExpExecArray | null;
 
-      const namedMatch = importRegex.exec(lineText);
-      if (namedMatch !== null) {
-        const specifiersRaw = namedMatch[1] ?? "";
-        const moduleSpec = namedMatch[2] ?? "";
-        const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+    while ((match = namedImportRe.exec(normalizedText)) !== null) {
+      const specifiersRaw = match[1] ?? "";
+      const moduleSpec = match[2] ?? "";
+      const startOff = effectiveMatchStart(normalizedText, match.index);
+      const lineNo = lineNumberAt(normalizedText, startOff);
+      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-        if (resolvedFile !== undefined) {
-          edges.push({
-            sourceUri: fileUri,
-            targetUri: makeFileUri(resolvedFile),
-            kind: "imports",
-            line: lineNo,
-            provenance: "ast_syntax",
-            confidence: 0.95,
-          });
-        }
-
-        for (const part of specifiersRaw.split(",")) {
-          const cleaned = part.trim().replace(/^type\s+/, "");
-          if (cleaned.length === 0) continue;
-          const [importedRaw, aliasRaw] = cleaned.split(/\s+as\s+/);
-          const importedName = (importedRaw ?? "").trim();
-          const localName = (aliasRaw ?? importedName).trim();
-          if (localName.length === 0) continue;
-          importsByLocal.set(localName, {
-            localName,
-            importedName,
-            specifier: moduleSpec,
-            resolvedFile,
-            line: lineNo,
-          });
-        }
-        continue;
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      if (resolvedFile !== undefined) {
+        edges.push({
+          sourceUri: fileUri,
+          targetUri: makeFileUri(resolvedFile),
+          kind: "imports",
+          line: lineNo,
+          provenance: "ast_syntax",
+          confidence: 0.95,
+        });
       }
 
-      const defMatch = defaultImportRegex.exec(lineText);
-      if (defMatch !== null) {
-        const localName = defMatch[1] ?? "";
-        const moduleSpec = defMatch[2] ?? "";
-        const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
-        if (resolvedFile !== undefined) {
-          edges.push({
-            sourceUri: fileUri,
-            targetUri: makeFileUri(resolvedFile),
-            kind: "imports",
-            line: lineNo,
-            provenance: "ast_syntax",
-            confidence: 0.95,
-          });
-        }
+      for (const spec of parseNamedSpecifiers(specifiersRaw)) {
+        importsByLocal.set(spec.localName, {
+          localName: spec.localName,
+          importedName: spec.importedName,
+          specifier: moduleSpec,
+          resolvedFile,
+          line: lineNo,
+        });
+      }
+    }
+
+    while ((match = defaultImportRe.exec(normalizedText)) !== null) {
+      const localName = match[1] ?? "";
+      const moduleSpec = match[2] ?? "";
+      const startOff = effectiveMatchStart(normalizedText, match.index);
+      const lineNo = lineNumberAt(normalizedText, startOff);
+      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
+
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      if (resolvedFile !== undefined) {
+        edges.push({
+          sourceUri: fileUri,
+          targetUri: makeFileUri(resolvedFile),
+          kind: "imports",
+          line: lineNo,
+          provenance: "ast_syntax",
+          confidence: 0.95,
+        });
+      }
+      if (localName.length > 0 && !importsByLocal.has(localName)) {
         importsByLocal.set(localName, {
           localName,
           importedName: localName,
@@ -123,12 +233,105 @@ export class TsDomainProvider implements DomainProvider {
       }
     }
 
-    // 2. Extract declarations (functions, classes, exported const arrow fns)
+    while ((match = namespaceImportRe.exec(normalizedText)) !== null) {
+      const moduleSpec = match[2] ?? "";
+      const startOff = effectiveMatchStart(normalizedText, match.index);
+      const lineNo = lineNumberAt(normalizedText, startOff);
+      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
+
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      if (resolvedFile !== undefined) {
+        edges.push({
+          sourceUri: fileUri,
+          targetUri: makeFileUri(resolvedFile),
+          kind: "imports",
+          line: lineNo,
+          provenance: "ast_syntax",
+          confidence: 0.95,
+        });
+      }
+    }
+
+    // 1b. Parse barrel re-exports: `export { a, b as c } from "./mod.js"` & `export * from "./mod.js"`
+    const namedReexportRe =
+      /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
+    const starReexportRe =
+      /(?:^|\n)\s*export\s+\*(?:\s+as\s+([A-Za-z_$][\w$]*))?\s+from\s+["']([^"']+)["']/g;
+
+    while ((match = namedReexportRe.exec(normalizedText)) !== null) {
+      const specifiersRaw = match[1] ?? "";
+      const moduleSpec = match[2] ?? "";
+      const startOff = effectiveMatchStart(normalizedText, match.index);
+      const lineNo = lineNumberAt(normalizedText, startOff);
+      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
+
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      if (resolvedFile === undefined) continue;
+
+      edges.push({
+        sourceUri: fileUri,
+        targetUri: makeFileUri(resolvedFile),
+        kind: "imports",
+        line: lineNo,
+        provenance: "ast_syntax",
+        confidence: 0.95,
+      });
+
+      for (const spec of parseNamedSpecifiers(specifiersRaw)) {
+        edges.push({
+          sourceUri: makeSymbolUri(ctx.relativePath, spec.localName),
+          targetUri: makeSymbolUri(resolvedFile, spec.importedName),
+          kind: "reexports",
+          line: lineNo,
+          provenance: "ast_syntax",
+          confidence: 0.95,
+        });
+      }
+    }
+
+    while ((match = starReexportRe.exec(normalizedText)) !== null) {
+      const namespaceAlias = match[1];
+      const moduleSpec = match[2] ?? "";
+      const startOff = effectiveMatchStart(normalizedText, match.index);
+      const lineNo = lineNumberAt(normalizedText, startOff);
+      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
+
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      if (resolvedFile !== undefined) {
+        edges.push({
+          sourceUri: fileUri,
+          targetUri: makeFileUri(resolvedFile),
+          kind: "reexports",
+          line: lineNo,
+          provenance: "ast_syntax",
+          confidence: 0.9,
+        });
+
+        // Also emit symbol-level reexports for `export * from "./mod.js"` so Reverse BFS
+        // traverses callers importing re-exported symbols through wildcard barrels.
+        if (namespaceAlias === undefined) {
+          const exportedSyms = collectExportedSymbolsFromFile(ctx.repoRoot, resolvedFile, aliases);
+          for (const sym of exportedSyms) {
+            edges.push({
+              sourceUri: makeSymbolUri(ctx.relativePath, sym),
+              targetUri: makeSymbolUri(resolvedFile, sym),
+              kind: "reexports",
+              line: lineNo,
+              provenance: "ast_syntax",
+              confidence: 0.9,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Extract declarations (functions, classes, exported const arrow fns incl. generics)
     const localDecls = new Set<string>();
     const declScopes: Array<{ name: string; uri: string; startLine: number }> = [];
     const fnDeclRegex = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/;
     const classDeclRegex = /^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z_$][\w$]*)/;
-    const constFnRegex = /^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/;
+    const constFnRegex =
+      /^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:<[^>()]*>\s*)?\(/;
 
     for (let i = 0; i < lines.length; i++) {
       const lineText = lines[i] ?? "";
@@ -192,11 +395,12 @@ export class TsDomainProvider implements DomainProvider {
     const KEYWORDS = new Set([
       "if", "for", "while", "switch", "catch", "return", "new", "typeof", "function", "import", "await",
     ]);
-    const callRegex = /\b([A-Za-z_$][\w$]*)\s*\(/g;
+    const callRegex = /\b([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>\s*)?\(/g;
 
     for (let i = 0; i < lines.length; i++) {
       const lineText = lines[i] ?? "";
       const lineNo = i + 1;
+      if (nonCallLines.has(lineNo)) continue;
       if (/^\s*(import|export\s+(?:async\s+)?function|function|class)\b/.test(lineText)) continue;
 
       let enclosingUri = fileUri;
@@ -224,8 +428,7 @@ export class TsDomainProvider implements DomainProvider {
               provenance: "ast_syntax",
               confidence: 0.9,
             });
-          } else {
-            // Imported module file does not exist yet -> record for retry when added
+          } else if (!imp.specifier.startsWith("node:")) {
             unresolvedRefs.push({
               sourceUri: enclosingUri,
               targetName: `${imp.specifier}#${imp.importedName}`,
@@ -245,9 +448,7 @@ export class TsDomainProvider implements DomainProvider {
             confidence: 0.9,
           });
         }
-        // Notice: unimported unknown calls are intentionally NOT guessed across files!
       }
-
 
       // 4b. Declarative Drizzle ORM pgTable("table_name", ...) -> cross_boundary_exact
       const drizzleMatch = /\bpgTable\s*\(\s*["']([a-zA-Z_][\w]*)["']/.exec(lineText);

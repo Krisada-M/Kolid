@@ -1,6 +1,7 @@
 import { buildBaseStore, pruneBaseSnapshotsLru } from "@kolid/store";
 import { LazyDomainRegistry } from "@kolid/ingest";
 import { resolveWorktreeStorePaths } from "./graph-paths.js";
+import { createIndexProgressRenderer } from "./progress.js";
 
 export async function createDefaultDomainRegistry(): Promise<LazyDomainRegistry> {
   const registry = new LazyDomainRegistry();
@@ -44,23 +45,41 @@ export async function createDefaultDomainRegistry(): Promise<LazyDomainRegistry>
   return registry;
 }
 
-export async function runIndexCommand(cwd: string): Promise<{ exitCode: 0; stdout: string }> {
+export interface RunIndexOptions {
+  progress?: boolean | undefined;
+}
+
+export async function runIndexCommand(
+  cwd: string,
+  options: RunIndexOptions = {},
+): Promise<{ exitCode: 0; stdout: string }> {
   const paths = await resolveWorktreeStorePaths(cwd);
   const registry = await createDefaultDomainRegistry();
   const start = performance.now();
 
-  const report = await buildBaseStore({
-    repoRoot: paths.worktreeRoot,
-    baseDbPath: paths.baseDbPath,
-    extractFile: (ctx) => registry.extractFile(ctx),
+  const progress = createIndexProgressRenderer({
+    enabled: options.progress,
   });
 
-  await pruneBaseSnapshotsLru(paths.cacheRoot, 3);
+  let report: { indexedFiles: number; failedFiles: number; retriedRefs: number };
+  try {
+    report = await buildBaseStore({
+      repoRoot: paths.worktreeRoot,
+      baseDbPath: paths.baseDbPath,
+      extractFile: (ctx) => registry.extractFile(ctx),
+      onProgress: (event) => progress.update(event),
+    });
+
+    await pruneBaseSnapshotsLru(paths.cacheRoot, 3);
+  } finally {
+    progress.stop();
+  }
+
   const elapsedMs = Math.round(performance.now() - start);
   return {
     exitCode: 0,
     stdout:
-      `[kolid index] indexed=${report.indexedFiles} failed=${report.failedFiles} retriedRefs=${report.retriedRefs} (${elapsedMs}ms)\n` +
-      `[kolid index] store=${paths.baseDbPath}${paths.usedFallback ? " (WSL/XDG fallback)" : ""}\n`,
+      `❖ [kolid index] indexed=${report.indexedFiles} failed=${report.failedFiles} retriedRefs=${report.retriedRefs} (${elapsedMs}ms)\n` +
+      `  ╰─ store=${paths.baseDbPath}${paths.usedFallback ? " (WSL/XDG fallback)" : ""}\n`,
   };
 }

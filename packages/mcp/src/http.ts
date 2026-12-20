@@ -27,6 +27,7 @@ function readBodyLimited(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<
 }
 
 function writeJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.headersSent) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -42,49 +43,57 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
  */
 export function createStatelessMcpHttpServer(options: HttpMcpServerOptions): Server {
   return createServer(async (req, res) => {
-    if (req.method === "GET" && req.url === "/health") {
-      writeJson(res, 200, { status: "ok", server: "kolid-mcp", stateless: true });
-      return;
-    }
-
-    if (req.method !== "POST" || (req.url !== "/mcp" && req.url !== "/")) {
-      writeJson(res, 404, { error: "Not Found. Use POST /mcp or GET /health." });
-      return;
-    }
-
-    let rawBody: string;
     try {
-      rawBody = await readBodyLimited(req);
+      if (req.method === "GET" && req.url === "/health") {
+        writeJson(res, 200, { status: "ok", server: "kolid-mcp", stateless: true });
+        return;
+      }
+
+      if (req.method !== "POST" || (req.url !== "/mcp" && req.url !== "/")) {
+        writeJson(res, 404, { error: "Not Found. Use POST /mcp or GET /health." });
+        return;
+      }
+
+      let rawBody: string;
+      try {
+        rawBody = await readBodyLimited(req);
+      } catch (err) {
+        writeJson(res, 413, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: err instanceof Error ? err.message : String(err) },
+        });
+        return;
+      }
+
+      let parsed: JsonRpcRequest;
+      try {
+        parsed = JSON.parse(rawBody) as JsonRpcRequest;
+      } catch (err) {
+        writeJson(res, 400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: err instanceof Error ? err.message : String(err) },
+        });
+        return;
+      }
+
+      const ctx = options.resolveContext(req);
+      const rpcResponse = handleMcpJsonRpcRequest(ctx, parsed);
+      if (rpcResponse === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+
+      writeJson(res, 200, rpcResponse);
     } catch (err) {
-      writeJson(res, 413, {
+      writeJson(res, 500, {
         jsonrpc: "2.0",
         id: null,
-        error: { code: -32600, message: err instanceof Error ? err.message : String(err) },
+        error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
       });
-      return;
     }
-
-    let parsed: JsonRpcRequest;
-    try {
-      parsed = JSON.parse(rawBody) as JsonRpcRequest;
-    } catch (err) {
-      writeJson(res, 400, {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: err instanceof Error ? err.message : String(err) },
-      });
-      return;
-    }
-
-    const ctx = options.resolveContext(req);
-    const rpcResponse = handleMcpJsonRpcRequest(ctx, parsed);
-    if (rpcResponse === undefined) {
-      res.writeHead(202);
-      res.end();
-      return;
-    }
-
-    writeJson(res, 200, rpcResponse);
   });
 }
 
