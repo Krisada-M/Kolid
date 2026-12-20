@@ -34,6 +34,6 @@
     "@kolid/pack-rust": "workspace:*"
   },
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node -e \"import('node:fs').then(f=>f.chmodSync('dist/bin.js',0o755))\""
   }
 }

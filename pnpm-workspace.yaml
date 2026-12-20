@@ -1,3 +1,5 @@
 packages:
   - "packages/*"
   - "packs/*"
+allowBuilds:
+  esbuild: false

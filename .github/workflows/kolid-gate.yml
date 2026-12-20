@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 jobs:
   verify:
@@ -26,3 +27,56 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm test:invariants
+
+      - name: Build and pack npm bundle
+        run: |
+          pnpm build:npm
+          mkdir -p dist/tarball
+          npm pack --pack-destination dist/tarball
+
+      - name: Smoke-test clean global npm install
+        run: |
+          TGZ="$(ls dist/tarball/*.tgz | head -n 1)"
+          PREFIX="$(mktemp -d)"
+          REPO="$(mktemp -d)"
+          npm install -g --prefix "$PREFIX" "$TGZ"
+          mkdir -p "$REPO/src"
+          printf 'export function greet() { return "hi"; }\n' > "$REPO/src/a.ts"
+          cd "$REPO"
+          git init -q
+          git add .
+          git -c user.name=ci -c user.email=ci@local commit -qm init
+          "$PREFIX/bin/kolid" init
+          "$PREFIX/bin/kolid" index
+          "$PREFIX/bin/kolid" status
+          echo '{"tool_name":"Bash","tool_input":{"command":"ls -la"}}' | "$PREFIX/bin/kolid" hook pre-tool
+          if echo '{"tool_name":"Edit","tool_input":{"file_path":".env"}}' | "$PREFIX/bin/kolid" hook pre-tool; then
+            echo "Expected pre-tool hook to block .env" >&2
+            exit 1
+          fi
+
+      - name: Upload npm tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kolid-npm-tarball
+          path: dist/tarball/*.tgz
+          if-no-files-found: error
+
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download npm tarball artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kolid-npm-tarball
+          path: dist/tarball
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/tarball/*.tgz
+          generate_release_notes: true
