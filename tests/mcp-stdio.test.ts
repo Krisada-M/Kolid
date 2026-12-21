@@ -8,9 +8,49 @@ import { join, resolve } from "node:path";
 import { buildBaseStore } from "../packages/store/dist/index.js";
 import { LazyDomainRegistry } from "../packages/ingest/dist/index.js";
 import { TsDomainProvider } from "../packs/ts/dist/index.js";
-import { handleMcpJsonRpcRequest } from "../packages/mcp/dist/index.js";
+import { handleMcpJsonRpcRequest, startStatelessMcpHttpServer } from "../packages/mcp/dist/index.js";
+import { request } from "node:http";
 
 const CLI_BIN = resolve("packages/cli/dist/bin.js");
+
+describe("MCP HTTP request origin", () => {
+  it("serves only local Host and Origin headers", async (t) => {
+    const { server, port } = await startStatelessMcpHttpServer({
+      resolveContext: () => ({ worktreeRoot: "", baseDbPath: "" }),
+    });
+    t.after(() => server.close());
+    /** `fetch` refuses to set Host, so speak HTTP directly. */
+    const status = (headers: Record<string, string>, method = "POST", path = "/mcp") =>
+      new Promise<number>((done, fail) => {
+        const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+          res.resume();
+          done(res.statusCode ?? 0);
+        });
+        req.on("error", fail);
+        req.end(method === "POST" ? JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) : undefined);
+      });
+
+    for (const headers of [
+      {},
+      { host: `localhost:${port}` },
+      { host: `[::1]:${port}` },
+      { origin: "http://localhost:3000" },
+      { origin: "http://127.0.0.1" },
+    ]) {
+      assert.equal(await status(headers), 200, JSON.stringify(headers));
+    }
+    for (const headers of [
+      { host: `evil.example:${port}` },
+      { host: `127.0.0.1.evil.example:${port}` },
+      { origin: "http://evil.example" },
+      { origin: "http://localhost.evil.example" },
+      { origin: "null" },
+    ]) {
+      assert.equal(await status(headers), 403, JSON.stringify(headers));
+    }
+    assert.equal(await status({ host: "evil.example" }, "GET", "/health"), 403);
+  });
+});
 
 describe("MCP JSON-RPC 2.0 Stdio Handler", () => {
   it("handles initialize, tools/list, and tools/call cleanly", async () => {

@@ -36,6 +36,25 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
   res.end(body);
 }
 
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLocalUrl(url: string): boolean {
+  try {
+    return LOCAL_HOSTNAMES.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Binding to loopback does not stop a web page: DNS rebinding reaches the port under the
+ * attacker's `Host`, and cross-origin requests carry their `Origin`.
+ */
+function isLocalRequest({ headers }: IncomingMessage): boolean {
+  if (headers.host === undefined || !isLocalUrl(`http://${headers.host}`)) return false;
+  return headers.origin === undefined || isLocalUrl(headers.origin);
+}
+
 /**
  * Stateless Streamable HTTP MCP Server bound strictly to localhost (127.0.0.1).
  * A single instance safely serves multiple parallel /swarm worktrees without
@@ -44,6 +63,11 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
 export function createStatelessMcpHttpServer(options: HttpMcpServerOptions): Server {
   return createServer(async (req, res) => {
     try {
+      if (!isLocalRequest(req)) {
+        writeJson(res, 403, { error: "Forbidden: Host and Origin must be local." });
+        return;
+      }
+
       if (req.method === "GET" && req.url === "/health") {
         writeJson(res, 200, { status: "ok", server: "kolid-mcp", stateless: true });
         return;
