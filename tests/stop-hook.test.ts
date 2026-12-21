@@ -1,9 +1,9 @@
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { evaluateStopHook } from "../packages/harness/dist/stop-hook.js";
 
 describe("kolid hook stop", () => {
@@ -22,6 +22,7 @@ describe("kolid hook stop", () => {
     const kolid = (cwd: string, args: string[], input = "") =>
       spawnSync(process.execPath, [resolve("packages/cli/dist/bin.js"), ...args], {
         cwd,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: "" },
         input,
         encoding: "utf8",
         timeout: 10000,
@@ -37,6 +38,70 @@ describe("kolid hook stop", () => {
     assert.equal(blocked.status, 2, blocked.stderr);
     assert.match(blocked.stderr, /src\/added\.ts/);
     assert.doesNotMatch(blocked.stderr, /legacy/);
+  });
+});
+
+describe("kolid hook stop root", () => {
+  const CONFIG = JSON.stringify({ version: 1, domains: {}, style: { constraints: { forbidAny: true } } });
+  const scratch = (t: TestContext) => {
+    const dir = mkdtempSync(join(tmpdir(), "kolid-stop-which-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const write = (file: string, content: string) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@local", "-c", "protocol.file.allow=always", ...args], {
+      cwd,
+      stdio: "pipe",
+    });
+  /** Exit 2 means the gate found the project's config and its new finding. */
+  const stop = (cwd: string, projectDir = "") =>
+    spawnSync(process.execPath, [resolve("packages/cli/dist/bin.js"), "hook", "stop"], {
+      cwd,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
+      input: JSON.stringify({ cwd }),
+      encoding: "utf8",
+      timeout: 10000,
+    });
+  const project = (root: string) => {
+    write(join(root, "kolid.json"), CONFIG);
+    write(join(root, "src/bad.ts"), "export const bad: any = 1;\n");
+  };
+
+  it("uses the superproject when cwd is inside a submodule", (t) => {
+    const tmp = scratch(t);
+    const library = join(tmp, "library");
+    const root = join(tmp, "app");
+    write(join(library, "lib.ts"), "export const lib = 1;\n");
+    git(library, "init", "-q");
+    git(library, "add", ".");
+    git(library, "commit", "-qm", "lib");
+    project(root);
+    git(root, "init", "-q");
+    git(root, "submodule", "add", "-q", library, "vendor/library");
+    const res = stop(join(root, "vendor/library"));
+    assert.equal(res.status, 2, res.stderr);
+  });
+
+  it("ignores a stray `.git` below the repository", (t) => {
+    const root = scratch(t);
+    project(root);
+    git(root, "init", "-q");
+    mkdirSync(join(root, "src/.git"));
+    const res = stop(join(root, "src"));
+    assert.equal(res.status, 2, res.stderr);
+  });
+
+  it("uses CLAUDE_PROJECT_DIR for a project without `.git`, and cwd when it is unset", (t) => {
+    const root = scratch(t);
+    project(root);
+    const fromSubdirectory = stop(join(root, "src"), root);
+    assert.equal(fromSubdirectory.status, 2, fromSubdirectory.stderr);
+    const fromRoot = stop(root);
+    assert.equal(fromRoot.status, 2, fromRoot.stderr);
   });
 });
 

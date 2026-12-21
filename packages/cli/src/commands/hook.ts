@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -6,7 +7,7 @@ import {
   readKolidConfig,
   readSafeJsonObject,
 } from "@kolid/harness/config-safety";
-import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, findRepoRoot, targetsOnlyFile } from "@kolid/harness/policy";
+import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
 
 interface ProtectedPathsState {
   paths: readonly string[];
@@ -33,6 +34,30 @@ function loadProtectedPaths(configPath: string): ProtectedPathsState {
     return { paths: [...new Set([...DEFAULT_PROTECTED_PATHS, ...paths])] };
   }
   return { paths: DEFAULT_PROTECTED_PATHS };
+}
+
+/**
+ * The project the stop gate audits: `CLAUDE_PROJECT_DIR`, else the outermost superproject of
+ * `cwd`'s Git repository, else `cwd`. Git ignores a `.git` that is not a repository.
+ */
+function stopRoot(cwd: string): string {
+  const projectDir = process.env["CLAUDE_PROJECT_DIR"];
+  if (projectDir) return path.resolve(projectDir);
+  const revParse = (dir: string, flag: string): string => {
+    try {
+      const out = execFileSync("git", ["rev-parse", flag], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return out.trim();
+    } catch {
+      return "";
+    }
+  };
+  let root = revParse(cwd, "--show-toplevel");
+  if (root === "") return cwd;
+  for (let parent = revParse(root, "--show-superproject-working-tree"); parent !== ""; ) {
+    root = parent;
+    parent = revParse(root, "--show-superproject-working-tree");
+  }
+  return root;
 }
 
 export async function runHookCommand(args: readonly string[], cwd: string = process.cwd()): Promise<number> {
@@ -107,8 +132,8 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
     } catch {
       payload = {};
     }
-    // Config, baseline and audited files are repo-wide, wherever the session has `cd`ed to.
-    const effectiveCwd = findRepoRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
+    // Config, baseline and audited files are project-wide, wherever the session has `cd`ed to.
+    const effectiveCwd = stopRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
     const [{ evaluateStopHook }, { runCheckCommand }] = await Promise.all([
       import("@kolid/harness"),
       import("./check.js"),
