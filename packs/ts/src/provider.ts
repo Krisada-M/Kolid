@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type {
   CanonicalEdge,
   CanonicalNode,
@@ -7,8 +5,10 @@ import type {
   DomainProvider,
   ExtractedFileResult,
   ModuleRefContext,
+  RepoFiles,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
+import { diskFiles } from "./repo-files.js";
 import { clearTsAliasCache, loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
 import { clearWorkspaceCache } from "./workspace-resolver.js";
 
@@ -85,20 +85,14 @@ function collectExportedSymbolsFromFile(
   repoRoot: string,
   targetRelPath: string,
   aliases: TsPathAliases | undefined,
+  files: RepoFiles,
   visited = new Set<string>(),
 ): string[] {
   if (visited.has(targetRelPath)) return [];
   visited.add(targetRelPath);
 
-  const absPath = resolve(repoRoot, targetRelPath);
-  if (!existsSync(absPath)) return [];
-
-  let text: string;
-  try {
-    text = readFileSync(absPath, "utf8").replaceAll("\r\n", "\n");
-  } catch {
-    return [];
-  }
+  const text = files.read(targetRelPath)?.replaceAll("\r\n", "\n");
+  if (text === undefined) return [];
 
   const symbols = new Set<string>();
 
@@ -135,9 +129,9 @@ function collectExportedSymbolsFromFile(
     /(?:^|\n)\s*export\s+\*\s+from\s+["']([^"']+)["']/g;
   while ((m = starReexportRe.exec(text)) !== null) {
     const subSpec = m[1] ?? "";
-    const subFile = resolveTsImportPath(repoRoot, targetRelPath, subSpec, aliases);
+    const subFile = resolveTsImportPath(repoRoot, targetRelPath, subSpec, aliases, files);
     if (subFile !== undefined) {
-      for (const sym of collectExportedSymbolsFromFile(repoRoot, subFile, aliases, visited)) {
+      for (const sym of collectExportedSymbolsFromFile(repoRoot, subFile, aliases, files, visited)) {
         symbols.add(sym);
       }
     }
@@ -162,11 +156,14 @@ export class TsDomainProvider implements DomainProvider {
   }
 
   resolveModule(ctx: ModuleRefContext): string | undefined {
-    return resolveTsImportPath(ctx.repoRoot, ctx.relativePath, ctx.specifier, loadTsPathAliases(ctx.repoRoot));
+    const files = ctx.files ?? diskFiles(ctx.repoRoot);
+    const aliases = loadTsPathAliases(ctx.repoRoot, files);
+    return resolveTsImportPath(ctx.repoRoot, ctx.relativePath, ctx.specifier, aliases, files);
   }
 
   extract(ctx: DomainExtractContext): ExtractedFileResult {
-    const aliases = loadTsPathAliases(ctx.repoRoot);
+    const files = ctx.files ?? diskFiles(ctx.repoRoot);
+    const aliases = loadTsPathAliases(ctx.repoRoot, files);
     const normalizedText = ctx.sourceText.replaceAll("\r\n", "\n");
     const lines = normalizedText.split("\n");
 
@@ -194,7 +191,7 @@ export class TsDomainProvider implements DomainProvider {
       const lineNo = lineNumberAt(normalizedText, startOff);
       markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
       if (resolvedFile !== undefined) {
         edges.push({
           sourceUri: fileUri,
@@ -224,7 +221,7 @@ export class TsDomainProvider implements DomainProvider {
       const lineNo = lineNumberAt(normalizedText, startOff);
       markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
       if (resolvedFile !== undefined) {
         edges.push({
           sourceUri: fileUri,
@@ -252,7 +249,7 @@ export class TsDomainProvider implements DomainProvider {
       const lineNo = lineNumberAt(normalizedText, startOff);
       markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
       if (resolvedFile !== undefined) {
         edges.push({
           sourceUri: fileUri,
@@ -278,7 +275,7 @@ export class TsDomainProvider implements DomainProvider {
       const lineNo = lineNumberAt(normalizedText, startOff);
       markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
       if (resolvedFile === undefined) continue;
 
       edges.push({
@@ -309,7 +306,7 @@ export class TsDomainProvider implements DomainProvider {
       const lineNo = lineNumberAt(normalizedText, startOff);
       markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
 
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases);
+      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
       if (resolvedFile !== undefined) {
         edges.push({
           sourceUri: fileUri,
@@ -323,7 +320,7 @@ export class TsDomainProvider implements DomainProvider {
         // Also emit symbol-level reexports for `export * from "./mod.js"` so Reverse BFS
         // traverses callers importing re-exported symbols through wildcard barrels.
         if (namespaceAlias === undefined) {
-          const exportedSyms = collectExportedSymbolsFromFile(ctx.repoRoot, resolvedFile, aliases);
+          const exportedSyms = collectExportedSymbolsFromFile(ctx.repoRoot, resolvedFile, aliases, files);
           for (const sym of exportedSyms) {
             edges.push({
               sourceUri: makeSymbolUri(ctx.relativePath, sym),

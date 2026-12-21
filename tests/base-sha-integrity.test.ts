@@ -2,10 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { hashContent, openReadOnlyDb, UnifiedReadView } from "../packages/store/dist/index.js";
+import { dirname, join } from "node:path";
+import { buildBaseStore, hashContent, openReadOnlyDb, UnifiedReadView } from "../packages/store/dist/index.js";
+import { LazyDomainRegistry } from "../packages/ingest/dist/index.js";
+import { TsDomainProvider } from "../packs/ts/dist/index.js";
 import { invokeKolidMcpTool } from "../packages/mcp/dist/index.js";
 import { runIndexCommand } from "../packages/cli/dist/commands/index-cmd.js";
 import { runDiffCommand } from "../packages/cli/dist/commands/query-cmds.js";
@@ -40,6 +42,70 @@ function baseFiles(dbPath: string): Map<string, string> {
     db.close();
   }
 }
+
+describe("commit-pure import resolution", () => {
+  it("resolves imports in a base build against the commit's files, not the worktree", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-commit-resolve-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const write = async (name: string, content: string) => {
+      await mkdir(dirname(join(dir, name)), { recursive: true });
+      await writeFile(join(dir, name), content, "utf8");
+    };
+    git(dir, ["init", "-q", "-b", "main"]);
+    await write("tsconfig.json", '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}');
+    await write("package.json", '{"name":"root","workspaces":["packages/*"]}');
+    await write("packages/lib/package.json", '{"name":"@x/lib","main":"./src/main.ts"}');
+    await write("packages/lib/src/main.ts", "export function fromLib() {}\n");
+    await write("src/util.ts", "export function util() {}\n");
+    await write("src/aliased.ts", "export function aliased() {}\n");
+    await write("src/mod.ts", "export function committed() {}\n");
+    await write("src/barrel.ts", 'export * from "./mod";\n');
+    await write(
+      "src/app.ts",
+      [
+        'import { util } from "./util";',
+        'import { aliased } from "@/aliased";',
+        'import { fromLib } from "@x/lib";',
+        'import { later } from "./later";',
+        "export function app() { util(); aliased(); fromLib(); later(); }",
+        "",
+      ].join("\n"),
+    );
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "base"]);
+    const baseSha = git(dir, ["rev-parse", "HEAD"]);
+
+    // Everything the worktree now says differently must stay out of the base.
+    await rm(join(dir, "src/util.ts"));
+    await rm(join(dir, "src/aliased.ts"));
+    await rm(join(dir, "packages/lib"), { recursive: true });
+    await write("tsconfig.json", "{}");
+    await write("src/mod.ts", "export function uncommitted() {}\n");
+    await write("src/later.ts", "export function later() {}\n");
+
+    const registry = new LazyDomainRegistry();
+    registry.registerEager(new TsDomainProvider());
+    const baseDbPath = join(dir, ".kolid", "base.db");
+    await buildBaseStore({
+      repoRoot: dir,
+      baseDbPath,
+      baseSha,
+      extractFile: (ctx) => registry.extractFile(ctx),
+      resolveModule: (ctx) => registry.resolveModule(ctx),
+    });
+
+    const view = new UnifiedReadView(baseDbPath);
+    t.after(() => view.close());
+    const targets = (source: string) => view.getOutgoingEdges(source).map((e) => e.targetUri).sort();
+    assert.deepEqual(targets("ts://src/app.ts#app"), [
+      "ts://packages/lib/src/main.ts#fromLib",
+      "ts://src/aliased.ts#aliased",
+      "ts://src/util.ts#util",
+    ]);
+    assert.deepEqual(targets("ts://src/barrel.ts#committed"), ["ts://src/mod.ts#committed"]);
+    assert.deepEqual(targets("ts://src/barrel.ts#uncommitted"), []);
+  });
+});
 
 function baseMetaSha(dbPath: string): string | undefined {
   const db = openReadOnlyDb(dbPath);

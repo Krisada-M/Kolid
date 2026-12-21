@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import type { RepoFiles } from "@kolid/kernel/graph-types";
+import { diskFiles, repoPath } from "./repo-files.js";
 
 export interface WorkspacePackageEntry {
   name: string;
@@ -8,7 +9,7 @@ export interface WorkspacePackageEntry {
   exportsMap: Record<string, string>;
 }
 
-const workspaceCache = new Map<string, Map<string, WorkspacePackageEntry>>();
+const workspaceCache = new Map<RepoFiles, Map<string, WorkspacePackageEntry>>();
 
 const SOURCE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
 
@@ -26,28 +27,23 @@ function extractExportTarget(value: unknown): string | undefined {
   return undefined;
 }
 
-function parseWorkspaceGlobs(repoRoot: string): string[] {
-  const pnpmYaml = join(repoRoot, "pnpm-workspace.yaml");
-  if (existsSync(pnpmYaml)) {
-    try {
-      const raw = readFileSync(pnpmYaml, "utf8");
-      const globs: string[] = [];
-      for (const line of raw.split(/\r?\n/)) {
-        const m = /^\s*-\s*["']?([^"'#]+?)["']?\s*$/.exec(line);
-        if (m?.[1] !== undefined) {
-          globs.push(m[1].trim());
-        }
+function parseWorkspaceGlobs(files: RepoFiles): string[] {
+  const raw = files.read("pnpm-workspace.yaml");
+  if (raw !== undefined) {
+    const globs: string[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const m = /^\s*-\s*["']?([^"'#]+?)["']?\s*$/.exec(line);
+      if (m?.[1] !== undefined) {
+        globs.push(m[1].trim());
       }
-      if (globs.length > 0) return globs;
-    } catch {
-      // fallback below
     }
+    if (globs.length > 0) return globs;
   }
 
-  const rootPkg = join(repoRoot, "package.json");
-  if (existsSync(rootPkg)) {
+  const rootPkg = files.read("package.json");
+  if (rootPkg !== undefined) {
     try {
-      const parsed = JSON.parse(readFileSync(rootPkg, "utf8")) as {
+      const parsed = JSON.parse(rootPkg) as {
         workspaces?: string[] | { packages?: string[] };
       };
       if (Array.isArray(parsed.workspaces)) {
@@ -64,54 +60,44 @@ function parseWorkspaceGlobs(repoRoot: string): string[] {
   return ["packages/*", "packs/*", "apps/*"];
 }
 
-function expandWorkspaceDirs(repoRoot: string, patterns: readonly string[]): string[] {
+function expandWorkspaceDirs(repoRoot: string, patterns: readonly string[], files: RepoFiles): string[] {
   const dirs: string[] = [];
   for (const rawPattern of patterns) {
     const pattern = rawPattern.replace(/\/$/, "");
     if (pattern.endsWith("/*")) {
       const parent = join(repoRoot, pattern.slice(0, -2));
-      if (!existsSync(parent)) continue;
-      try {
-        for (const entry of readdirSync(parent, { withFileTypes: true })) {
-          if (entry.isDirectory()) {
-            dirs.push(join(parent, entry.name));
-          }
-        }
-      } catch {
-        // ignore unreadable dir
+      for (const name of files.subdirectories(repoPath(repoRoot, parent))) {
+        dirs.push(join(parent, name));
       }
     } else if (!pattern.includes("*")) {
       const exact = join(repoRoot, pattern);
-      if (existsSync(exact)) {
-        try {
-          if (statSync(exact).isDirectory()) {
-            dirs.push(exact);
-          }
-        } catch {
-          // ignore
-        }
+      if (files.isDirectory(repoPath(repoRoot, exact))) {
+        dirs.push(exact);
       }
     }
   }
   return dirs;
 }
 
-export function loadWorkspacePackages(repoRoot: string): Map<string, WorkspacePackageEntry> {
+export function loadWorkspacePackages(
+  repoRoot: string,
+  files = diskFiles(repoRoot),
+): Map<string, WorkspacePackageEntry> {
   const absRoot = resolve(repoRoot);
-  const cached = workspaceCache.get(absRoot);
+  const cached = workspaceCache.get(files);
   if (cached !== undefined) {
     return cached;
   }
 
   const result = new Map<string, WorkspacePackageEntry>();
-  const globs = parseWorkspaceGlobs(absRoot);
-  const dirs = expandWorkspaceDirs(absRoot, globs);
+  const globs = parseWorkspaceGlobs(files);
+  const dirs = expandWorkspaceDirs(absRoot, globs, files);
 
   for (const dirAbs of dirs) {
-    const pkgPath = join(dirAbs, "package.json");
-    if (!existsSync(pkgPath)) continue;
+    const manifest = files.read(repoPath(absRoot, join(dirAbs, "package.json")));
+    if (manifest === undefined) continue;
     try {
-      const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      const parsed = JSON.parse(manifest) as {
         name?: string;
         main?: string;
         exports?: string | Record<string, unknown>;
@@ -150,7 +136,7 @@ export function loadWorkspacePackages(repoRoot: string): Map<string, WorkspacePa
     }
   }
 
-  workspaceCache.set(absRoot, result);
+  workspaceCache.set(files, result);
   return result;
 }
 
@@ -162,7 +148,11 @@ export function clearWorkspaceCache(): void {
  * Map a compiled `/dist/...js` or `/dist/...d.ts` absolute path back to its
  * TypeScript source file under `/src/...ts` when present.
  */
-export function resolveDistToSourceFile(repoRoot: string, absPath: string): string | undefined {
+export function resolveDistToSourceFile(
+  repoRoot: string,
+  absPath: string,
+  files = diskFiles(repoRoot),
+): string | undefined {
   const normalized = absPath.replaceAll("\\", "/");
   const distIdx = normalized.lastIndexOf("/dist/");
   if (distIdx === -1) return undefined;
@@ -173,9 +163,9 @@ export function resolveDistToSourceFile(repoRoot: string, absPath: string): stri
     normalized.slice(distIdx + "/dist/".length).replace(/(\.d\.ts|\.(?:m|c)?js|\.jsx)$/, "");
 
   for (const ext of SOURCE_EXTS) {
-    const full = srcCandidateBase + ext;
-    if (existsSync(full)) {
-      return relative(repoRoot, full).replaceAll("\\", "/");
+    const path = repoPath(repoRoot, srcCandidateBase + ext);
+    if (files.isFile(path)) {
+      return path;
     }
   }
   return undefined;
@@ -188,12 +178,13 @@ export function resolveDistToSourceFile(repoRoot: string, absPath: string): stri
 export function resolveWorkspaceSpecifier(
   repoRoot: string,
   specifier: string,
+  files = diskFiles(repoRoot),
 ): string | undefined {
   if (specifier.startsWith(".") || specifier.startsWith("/")) {
     return undefined;
   }
 
-  const packages = loadWorkspacePackages(repoRoot);
+  const packages = loadWorkspacePackages(repoRoot, files);
   if (packages.size === 0) return undefined;
 
   let pkgName: string;
@@ -221,13 +212,14 @@ export function resolveWorkspaceSpecifier(
   const targetAbs = resolve(entry.dirAbs, targetRel);
 
   // Prefer mapping dist/ -> src/ so graph edges point to TS source files
-  const fromDist = resolveDistToSourceFile(repoRoot, targetAbs);
+  const fromDist = resolveDistToSourceFile(repoRoot, targetAbs, files);
   if (fromDist !== undefined) return fromDist;
 
   const stripped = targetAbs.replace(/(\.d\.ts|\.(?:m|c)?js|\.jsx)$/, "");
   for (const candidate of [targetAbs, ...SOURCE_EXTS.map((ext) => stripped + ext)]) {
-    if (existsSync(candidate)) {
-      return relative(repoRoot, candidate).replaceAll("\\", "/");
+    const path = repoPath(repoRoot, candidate);
+    if (files.isFile(path)) {
+      return path;
     }
   }
 

@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import type { RepoFiles } from "@kolid/kernel/graph-types";
 
 export interface GitTreeBlob {
   path: string;
@@ -62,6 +63,37 @@ export function listGitTreeBlobs(repoRoot: string, sha: string): GitTreeBlob[] |
     out.push({ path: record.slice(tab + 1), oid, sizeBytes: Number(size) });
   }
   return out;
+}
+
+/**
+ * The committed tree as `RepoFiles`. Extraction reads few files besides the one it parses
+ * (configs, manifests, barrel targets), so blobs are fetched one by one and cached.
+ */
+export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): RepoFiles {
+  const oids = new Map(blobs.map((blob) => [blob.path, blob.oid]));
+  /** Directory path -> names of its subdirectories. */
+  const directories = new Map<string, Set<string>>([["", new Set()]]);
+  for (const { path } of blobs) {
+    const parts = path.split("/").slice(0, -1);
+    let parent = "";
+    for (const name of parts) {
+      directories.get(parent)!.add(name);
+      parent = parent === "" ? name : `${parent}/${name}`;
+      if (!directories.has(parent)) directories.set(parent, new Set());
+    }
+  }
+  const contents = new Map<string, string | undefined>();
+  return {
+    isFile: (path) => oids.has(path),
+    isDirectory: (path) => directories.has(path),
+    subdirectories: (path) => [...(directories.get(path) ?? [])],
+    read(path) {
+      const oid = oids.get(path);
+      if (oid === undefined) return undefined;
+      if (!contents.has(oid)) contents.set(oid, gitOutput(repoRoot, ["cat-file", "blob", oid]));
+      return contents.get(oid);
+    },
+  };
 }
 
 /** Read blob contents from the Git object store in one `git cat-file --batch` round trip. */

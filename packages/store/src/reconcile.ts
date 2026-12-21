@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import type { Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import type { DomainExtractContext, ExtractedFileResult } from "@kolid/kernel/graph-types";
-import { listGitTreeBlobs, readGitBlobs } from "./git-files.js";
+import type { DomainExtractContext, ExtractedFileResult, RepoFiles } from "@kolid/kernel/graph-types";
+import { commitFiles, listGitTreeBlobs, readGitBlobs } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
   openReadOnlyDb,
@@ -521,11 +521,14 @@ export async function buildBaseStore(options: {
   emitProgress?.({ phase: "discover", completed: 0, total: 0 });
 
   const sources: BaseSourceFile[] = [];
+  /** What a commit build may consult besides the file being parsed; disk builds leave it unset. */
+  let files: RepoFiles | undefined;
   if (fromGit) {
     const blobs = listGitTreeBlobs(root, options.baseSha!);
     if (blobs === undefined) {
       throw new Error(`Cannot read Git tree for base ${options.baseSha!} in ${root}`);
     }
+    files = commitFiles(root, blobs);
     for (const blob of blobs) {
       if (blob.path.split("/").some((segment) => ignoreSet.has(segment))) continue;
       sources.push({ relPath: blob.path, sizeBytes: blob.sizeBytes, mtimeMs: 0, oid: blob.oid });
@@ -590,6 +593,7 @@ export async function buildBaseStore(options: {
           relativePath: relPath,
           sourceText: buf.toString("utf8"),
           sizeBytes: buf.length,
+          files,
         });
         if (extracted === undefined) return { relPath, item: undefined };
         return {
@@ -666,7 +670,7 @@ export async function buildBaseStore(options: {
           db,
           insertedAllNodes,
           root,
-          options.resolveModule,
+          options.resolveModule && ((ctx) => options.resolveModule!({ ...ctx, files })),
         );
       }
 

@@ -52,11 +52,23 @@ export interface ExtractedFileResult {
   objectMembers: ObjectMemberInput[];
 }
 
+/** The files extraction may consult: the worktree, or the tree of the commit being indexed. */
+export interface RepoFiles {
+  /** Paths are repo-relative and `/`-separated; `""` is the repo root. */
+  isFile(path: string): boolean;
+  isDirectory(path: string): boolean;
+  /** Names of the directories directly under `path`. */
+  subdirectories(path: string): string[];
+  read(path: string): string | undefined;
+}
+
 export interface DomainExtractContext {
   repoRoot: string;
   relativePath: string;
   sourceText: string;
   sizeBytes: number;
+  /** Set when indexing a commit: read other files here, never from disk. */
+  files?: RepoFiles | undefined;
 }
 
 export interface ModuleRefContext {
@@ -64,6 +76,8 @@ export interface ModuleRefContext {
   /** Repo-relative path of the file holding the reference. */
   relativePath: string;
   specifier: string;
+  /** Same contract as `DomainExtractContext.files`. */
+  files?: RepoFiles | undefined;
 }
 
 export interface DomainProvider {
