@@ -205,6 +205,8 @@ export async function reconcileWorktree(
 
     const toDeleteFromDelta: string[] = [];
     const toMarkDeletedInBase: string[] = [];
+    /** Unchanged delta files whose added/modified status must be recomputed against a new base. */
+    const toRebase: Array<{ path: string; inBase: boolean }> = [];
     const toParse: Array<{
       path: string;
       absPath: string;
@@ -282,6 +284,7 @@ export async function reconcileWorktree(
         deltaMeta.status !== "deleted" &&
         deltaMeta.content_hash === diskHash
       ) {
+        if (baseSwitched) toRebase.push({ path: normalized, inBase: baseHash !== undefined });
         continue;
       }
 
@@ -317,7 +320,27 @@ export async function reconcileWorktree(
     const nowMs = Date.now();
     let retriedRefs = 0;
 
+    /** A delta file hides its Base Store rows only when the base has that path. */
+    const writeTombstone = (relPath: string, inBase: boolean): void => {
+      if (inBase) {
+        deltaDb
+          .prepare(
+            "INSERT OR REPLACE INTO tombstones(relative_path, reason, updated_at_ms) VALUES (?, 'modified', ?)",
+          )
+          .run(relPath, nowMs);
+      } else {
+        deltaDb.prepare("DELETE FROM tombstones WHERE relative_path = ?").run(relPath);
+      }
+    };
+
     runImmediateTransaction(deltaDb, () => {
+      for (const { path, inBase } of toRebase) {
+        writeTombstone(path, inBase);
+        deltaDb
+          .prepare("UPDATE delta_files SET status = ?, updated_at_ms = ? WHERE relative_path = ?")
+          .run(inBase ? "modified" : "added", nowMs, path);
+      }
+
       for (const relPath of toDeleteFromDelta) {
         deleteFileArtifacts(deltaDb, relPath);
         deltaDb.prepare("DELETE FROM tombstones WHERE relative_path = ?").run(relPath);
@@ -353,15 +376,7 @@ export async function reconcileWorktree(
           [baseDb],
         );
 
-        if (item.inBase) {
-          deltaDb
-            .prepare(
-              "INSERT OR REPLACE INTO tombstones(relative_path, reason, updated_at_ms) VALUES (?, 'modified', ?)",
-            )
-            .run(item.path, nowMs);
-        } else {
-          deltaDb.prepare("DELETE FROM tombstones WHERE relative_path = ?").run(item.path);
-        }
+        writeTombstone(item.path, item.inBase);
 
         deltaDb
           .prepare(

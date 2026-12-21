@@ -30,6 +30,60 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.ok(res.cacheRoot.startsWith("/tmp/kolid-xdg-test/kolid/"));
   });
 
+  it("recomputes delta status and tombstones against a switched base without re-parsing", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-base-switch-"));
+    const stores = await mkdtemp(join(tmpdir(), "kolid-base-switch-db-"));
+    t.after(async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(stores, { recursive: true, force: true });
+    });
+    git(dir, ["init", "-b", "main"]);
+    git(dir, ["config", "user.email", "test@kolid.dev"]);
+    git(dir, ["config", "user.name", "Kolid Test"]);
+
+    const registry = new LazyDomainRegistry();
+    registry.registerEager(new TsDomainProvider());
+    const extractFile = (ctx: Parameters<typeof registry.extractFile>[0]) => registry.extractFile(ctx);
+    const write = (name: string, fn: string) => writeFile(join(dir, name), `export function ${fn}() {}\n`, "utf8");
+    const buildAtHead = async (name: string) => {
+      const baseSha = git(dir, ["rev-parse", "HEAD"]);
+      const baseDbPath = join(stores, name);
+      await buildBaseStore({ repoRoot: dir, baseDbPath, baseSha, extractFile });
+      return { baseDbPath, baseSha };
+    };
+    const deltaDbPath = join(stores, "delta.db");
+    const reconcile = (base: { baseDbPath: string; baseSha: string }) =>
+      reconcileWorktree({ worktreeRoot: dir, deltaDbPath, extractFile, ...base });
+
+    // Base A tracks `dropped.ts` only; the delta holds it as modified and `landed.ts` as added.
+    await write("dropped.ts", "droppedOld");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "a"]);
+    const baseA = await buildAtHead("a.db");
+    await write("dropped.ts", "droppedNew");
+    await write("landed.ts", "landedNew");
+    await reconcile(baseA);
+
+    // Base B holds an older `landed.ts` and no `dropped.ts`; the files on disk do not change.
+    await write("landed.ts", "landedOld");
+    git(dir, ["add", "landed.ts"]);
+    git(dir, ["rm", "-q", "--cached", "dropped.ts"]);
+    git(dir, ["commit", "-m", "b"]);
+    const baseB = await buildAtHead("b.db");
+    await write("landed.ts", "landedNew");
+    const report = await reconcile(baseB);
+    assert.equal(report.parsed, 0);
+
+    const view = new UnifiedReadView(baseB.baseDbPath, deltaDbPath);
+    t.after(() => view.close());
+    assert.deepEqual(
+      view.getDeltaChanges().map((c) => [c.filePath, c.status]),
+      [["dropped.ts", "added"], ["landed.ts", "modified"]],
+    );
+    assert.deepEqual([...view.getTombstones()], ["landed.ts"]);
+    assert.deepEqual(view.findNodesByUriOrName("landedOld"), []);
+  });
+
   it("performs Zero-Parse Cleanup when a modified file reverts back to Base Store", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kolid-reconcile-"));
     try {
