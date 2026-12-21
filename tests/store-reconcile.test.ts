@@ -99,6 +99,63 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.deepEqual(callers(baseB, "util.ts#helper"), ["ts://app.ts#run"]);
   });
 
+  /** Base holds a caller of the not-yet-existing `util.ts`; the delta then adds it. */
+  async function linkedCaller(t: TestContext) {
+    const fixture = await storeFixture(t);
+    const { write, commit, buildAtHead, reconcile, callers } = fixture;
+    await write("app.ts", CALLER);
+    commit("a", ["app.ts"]);
+    const base = await buildAtHead("a.db");
+    await write("util.ts", HELPER);
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), ["ts://app.ts#run"]);
+    return { ...fixture, base };
+  }
+
+  it("drops the edge when the base caller is edited to remove the call, also after the target is re-parsed", async (t) => {
+    const { write, reconcile, callers, base } = await linkedCaller(t);
+    await write("app.ts", "export function run() {}");
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), []);
+    await write("util.ts", `${HELPER}\nexport function other() {}`);
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), []);
+  });
+
+  it("keeps exactly one edge when the edited caller still makes the call", async (t) => {
+    const { write, reconcile, callers, base } = await linkedCaller(t);
+    await write("app.ts", `${CALLER}\nexport function extra() {}`);
+    await write("util.ts", `${HELPER}\nexport function other() {}`);
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), ["ts://app.ts#run"]);
+  });
+
+  it("restores the edge when the edited caller is reverted to the base", async (t) => {
+    const { write, reconcile, callers, base } = await linkedCaller(t);
+    await write("app.ts", "export function run() {}");
+    await reconcile(base);
+    await write("app.ts", CALLER);
+    const report = await reconcile(base);
+    assert.equal(report.parsed, 0);
+    assert.deepEqual(callers(base, "util.ts#helper"), ["ts://app.ts#run"]);
+  });
+
+  it("drops the edge when the base caller is deleted", async (t) => {
+    const { dir, reconcile, callers, base } = await linkedCaller(t);
+    await rm(join(dir, "app.ts"));
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), []);
+  });
+
+  it("drops the edge when the base switches to one without the call", async (t) => {
+    const { write, commit, buildAtHead, reconcile, callers } = await linkedCaller(t);
+    await write("app.ts", "export function run() {}");
+    commit("b", ["app.ts"]);
+    const baseB = await buildAtHead("b.db");
+    await reconcile(baseB);
+    assert.deepEqual(callers(baseB, "util.ts#helper"), []);
+  });
+
   it("detects WSL2 /mnt/c paths and auto-falls back to XDG_CACHE_HOME", () => {
     assert.equal(isUnsafeWalMountPath("/mnt/c/Users/dev/kolid"), true);
     assert.equal(isUnsafeWalMountPath("/home/dev/projects/kolid"), false);

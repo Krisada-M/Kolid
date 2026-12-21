@@ -322,7 +322,10 @@ export async function reconcileWorktree(
       }
     }
 
-    if (baseSwitched) await opts.loadResolvers?.([...deltaMap.keys()]);
+    // Edges from base callers into delta files are derived data: rebuilt whenever anything moved.
+    const changed =
+      baseSwitched || parsedItems.length > 0 || toDeleteFromDelta.length > 0 || toMarkDeletedInBase.length > 0;
+    if (changed) await opts.loadResolvers?.([...deltaMap.keys()]);
 
     const nowMs = Date.now();
     let retriedRefs = 0;
@@ -341,6 +344,13 @@ export async function reconcileWorktree(
     };
 
     runImmediateTransaction(deltaDb, () => {
+      // Drop them before re-parsing: a stale one would also shadow the caller's own identical edge.
+      if (changed) {
+        deltaDb.exec(
+          "DELETE FROM edges WHERE source_file_path <> (SELECT relative_path FROM files WHERE files.id = edges.file_id)",
+        );
+      }
+
       for (const { path, inBase } of toRebase) {
         writeTombstone(path, inBase);
         deltaDb
@@ -378,11 +388,9 @@ export async function reconcileWorktree(
 
         retriedRefs += retryUnresolvedRefsForNodes(
           deltaDb,
-          extracted.nodes.map((n) => ({ name: n.name, symbolUri: n.symbolUri, filePath: item.path })),
-          fileId,
+          extracted.nodes.map((n) => ({ name: n.name, symbolUri: n.symbolUri, filePath: item.path, fileId })),
           root,
           opts.resolveModule,
-          [baseDb],
         );
 
         writeTombstone(item.path, item.inBase);
@@ -402,24 +410,18 @@ export async function reconcileWorktree(
           );
       }
 
-      // The new base has its own unresolved refs; delta files that were not re-parsed must answer them too.
-      if (baseSwitched) {
-        const reparsed = new Set(parsedItems.map(({ item }) => item.path));
-        const kept = new Map<number, Array<{ name: string; symbolUri: string; filePath: string }>>();
-        const rows = deltaDb
+      // Base refs are matched against every delta node, parsed now or earlier, once all writes are in.
+      if (changed) {
+        const nodes = deltaDb
           .prepare(
-            "SELECT n.file_id, f.relative_path, n.name, n.symbol_uri FROM nodes n JOIN files f ON f.id = n.file_id",
+            `SELECT n.name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
+             FROM nodes n JOIN files f ON f.id = n.file_id`,
           )
-          .all() as Array<{ file_id: number; relative_path: string; name: string; symbol_uri: string }>;
-        for (const row of rows) {
-          if (reparsed.has(row.relative_path)) continue;
-          const nodes = kept.get(row.file_id) ?? [];
-          nodes.push({ name: row.name, symbolUri: row.symbol_uri, filePath: row.relative_path });
-          kept.set(row.file_id, nodes);
-        }
-        for (const [fileId, nodes] of kept) {
-          retriedRefs += retryUnresolvedRefsForNodes(deltaDb, nodes, fileId, root, opts.resolveModule, [baseDb]);
-        }
+          .all() as Array<{ name: string; symbolUri: string; filePath: string; fileId: number }>;
+        const hidden = new Set(
+          deltaDb.prepare("SELECT relative_path FROM tombstones").all().map((r) => String(r["relative_path"])),
+        );
+        retriedRefs += retryUnresolvedRefsForNodes(deltaDb, nodes, root, opts.resolveModule, { db: baseDb, hidden });
       }
 
       upsertGraphMeta(deltaDb, "base_sha", baseSha);
@@ -651,7 +653,6 @@ export async function buildBaseStore(options: {
         retriedRefs = retryUnresolvedRefsForNodes(
           db,
           insertedAllNodes,
-          insertedAllNodes[0]!.fileId,
           root,
           options.resolveModule,
         );

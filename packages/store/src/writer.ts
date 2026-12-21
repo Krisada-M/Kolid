@@ -144,15 +144,15 @@ export type ResolveModuleFn = (ctx: ModuleRefContext) => string | undefined;
  */
 export function retryUnresolvedRefsForNodes(
   targetDb: SqliteDatabase,
-  newNodes: ReadonlyArray<{ name: string; symbolUri: string; filePath: string }>,
-  fileIdForSyntheticEdges: number,
+  newNodes: ReadonlyArray<{ name: string; symbolUri: string; filePath: string; fileId: number }>,
   repoRoot: string,
   resolveModule: ResolveModuleFn | undefined,
-  extraSourceDbs: readonly SqliteDatabase[] = [],
+  /** Refs held by the Base Store; callers in `hidden` are superseded by the delta. */
+  base?: { db: SqliteDatabase; hidden: ReadonlySet<string> },
 ): number {
   if (newNodes.length === 0 || resolveModule === undefined) return 0;
 
-  const byTail = new Map<string, Array<{ symbolUri: string; filePath: string }>>();
+  const byTail = new Map<string, Array<{ symbolUri: string; filePath: string; fileId: number }>>();
   for (const n of newNodes) {
     const list = byTail.get(n.name);
     if (list !== undefined) {
@@ -168,18 +168,19 @@ export function retryUnresolvedRefsForNodes(
   );
 
   let resolvedCount = 0;
-  const searchDbs = [targetDb, ...extraSourceDbs];
+  const refsByTail = (db: SqliteDatabase) =>
+    db.prepare(
+      `SELECT u.id, u.source_uri, u.file_id, f.relative_path AS source_file_path, u.target_name, u.line, u.col
+       FROM unresolved_refs u
+       JOIN files f ON f.id = u.file_id
+       WHERE u.name_tail = ? AND u.status IN ('pending', 'failed')`,
+    );
+  const sources = [{ db: targetDb, query: refsByTail(targetDb) }];
+  if (base !== undefined) sources.push({ db: base.db, query: refsByTail(base.db) });
 
   for (const [tail, candidates] of byTail) {
-    for (const srcDb of searchDbs) {
-      const rows = srcDb
-        .prepare(
-          `SELECT u.id, u.source_uri, u.file_id, f.relative_path AS source_file_path, u.target_name, u.line, u.col
-           FROM unresolved_refs u
-           JOIN files f ON f.id = u.file_id
-           WHERE u.name_tail = ? AND u.status IN ('pending', 'failed')`,
-        )
-        .all(tail) as Array<{
+    for (const { db: srcDb, query } of sources) {
+      const rows = query.all(tail) as Array<{
         id: number;
         source_uri: string;
         file_id: number;
@@ -190,6 +191,7 @@ export function retryUnresolvedRefsForNodes(
       }>;
 
       for (const row of rows) {
+        if (srcDb !== targetDb && base?.hidden.has(row.source_file_path)) continue;
         const hash = row.target_name.lastIndexOf("#");
         if (hash < 0) continue;
         const moduleFile = resolveModule({
@@ -198,12 +200,13 @@ export function retryUnresolvedRefsForNodes(
           specifier: row.target_name.slice(0, hash),
         });
         const matches = candidates.filter((c) => c.filePath === moduleFile);
-        const targetUri = matches.length === 1 ? matches[0]!.symbolUri : undefined;
-        if (targetUri === undefined) continue;
+        const target = matches.length === 1 ? matches[0] : undefined;
+        if (target === undefined) continue;
         insertEdge.run(
           row.source_uri,
-          targetUri,
-          srcDb === targetDb ? row.file_id : fileIdForSyntheticEdges,
+          target.symbolUri,
+          // A base caller has no file row here, so its edge lives and dies with the target file.
+          srcDb === targetDb ? row.file_id : target.fileId,
           row.source_file_path,
           row.line,
           row.col,
