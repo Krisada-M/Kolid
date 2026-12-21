@@ -328,6 +328,18 @@ describe("kolid hook pre-tool", () => {
     }
   });
 
+  it("does not pay for child_process, which only the stop path needs", () => {
+    const probe = 'process.on("exit", () => process.stderr.write(process.moduleLoadList.join("\\n")))';
+    const res = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(probe)}`, CLI_BIN, "hook", "pre-tool"],
+      { cwd: REPO_ROOT, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }), encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /NativeModule fs/);
+    assert.doesNotMatch(res.stderr, /NativeModule child_process/);
+  });
+
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
     const cwd = mkdtempSync(path.join(tmpdir(), "kolid-hook-config-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));

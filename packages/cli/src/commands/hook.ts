@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -41,9 +40,11 @@ function loadProtectedPaths(configPath: string): ProtectedPathsState {
  * The project the stop gate audits: `CLAUDE_PROJECT_DIR`, else the outermost superproject of
  * `cwd`'s Git repository, else `cwd`. Git ignores a `.git` that is not a repository.
  */
-function stopRoot(cwd: string): string {
+async function stopRoot(cwd: string): Promise<string> {
   const projectDir = process.env["CLAUDE_PROJECT_DIR"];
   if (projectDir) return path.resolve(projectDir);
+  // Loaded here: a static import would cost every `pre-tool` run a few milliseconds.
+  const { execFileSync } = await import("node:child_process");
   const revParse = (dir: string, flag: string): string => {
     try {
       const out = execFileSync("git", ["rev-parse", flag], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -134,7 +135,7 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       payload = {};
     }
     // Config, baseline and audited files are project-wide, wherever the session has `cd`ed to.
-    const effectiveCwd = stopRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
+    const effectiveCwd = await stopRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
     const [{ evaluateStopHook, fileRetryState }, { runCheckCommand }] = await Promise.all([
       import("@kolid/harness"),
       import("./check.js"),
