@@ -290,9 +290,6 @@ importers:
 
   packs/ts:
     dependencies:
-      '@kolid/ingest':
-        specifier: workspace:*
-        version: link:../../packages/ingest
       '@kolid/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel

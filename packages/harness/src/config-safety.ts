@@ -65,6 +65,7 @@ export interface KolidConfig {
   };
   hooks?: {
     preToolBudgetMs?: number;
+    /** @deprecated Accepted and ignored: the post-tool hook does nothing. */
     postToolBudgetMs?: number;
     stopMaxRetries?: number;
   };
@@ -466,7 +467,6 @@ export function buildDefaultKolidConfig(): KolidConfig {
     },
     hooks: {
       preToolBudgetMs: 40,
-      postToolBudgetMs: 300,
       stopMaxRetries: 2,
     },
   };

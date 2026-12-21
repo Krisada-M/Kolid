@@ -175,27 +175,8 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
     }
   }
 
-  if (event === "post-tool") {
-    let editedFile = "";
-    try {
-      const raw = fs.readFileSync(0, "utf8").trim();
-      if (raw.length > 0) {
-        const parsed = JSON.parse(raw) as { tool_input?: { file_path?: unknown } };
-        if (typeof parsed.tool_input?.file_path === "string") {
-          editedFile = parsed.tool_input.file_path;
-        }
-      }
-    } catch {
-      return 0;
-    }
-    if (editedFile.length === 0) return 0;
-    const { evaluatePostToolHook } = await import("@kolid/harness");
-    const decision = await evaluatePostToolHook(editedFile, async () => []);
-    if (decision.stdout.length > 0) {
-      process.stdout.write(decision.stdout);
-    }
-    return decision.exitCode;
-  }
+  // Deprecated: it never produced output. Still accepted so settings that wire it keep working.
+  if (event === "post-tool") return 0;
 
   if (event === "worktree-remove") {
     const cacheRoot = args[1] ?? path.join(cwd, ".kolid");

@@ -1,6 +1,6 @@
 # Kolid
 
-> **Mission:** ยุบสคริปต์ 4 เครื่องมือ (`codegraph` + `gitnexus` + `cgc` + `graft`) และ KSD v1 (`ksd-engineering` + `ksd-intelligence`) ให้เหลือ **Deterministic Engineering Control Plane ตัวเดียว** บน Clean-Room Monorepo (Node.js 22.5+ / `node:sqlite` + WASM) ที่รองรับ **TypeScript, Rust, SQL, JSON** แบบไม่เพี้ยนตอนสลับ branch/worktree
+> **Mission:** ยุบสคริปต์ 4 เครื่องมือ (`codegraph` + `gitnexus` + `cgc` + `graft`) และ KSD v1 (`ksd-engineering` + `ksd-intelligence`) ให้เหลือ **Deterministic Engineering Control Plane ตัวเดียว** บน Clean-Room Monorepo (Node.js 22.5+ / `node:sqlite`) ที่รองรับ **TypeScript, Rust, SQL, JSON** แบบไม่เพี้ยนตอนสลับ branch/worktree
 
 ## ความต้องการของระบบ
 - **Node.js `>= 22.5.0`** (ใช้ `node:sqlite` ในตัว, zero native addons, zero runtime dependencies)
@@ -132,7 +132,7 @@ kolid mcp
 ```bash
 kolid hook pre-tool                                      # บล็อกการแก้ protected paths (exit 2)
 kolid hook stop                                          # รัน SARIF ratchet gate จาก kolid.json พร้อม anti-loop guard
-kolid hook post-tool                                     # fail-open hook (exit 0)
+kolid hook post-tool                                     # deprecated: does nothing, exits 0
 kolid hook worktree-remove [cacheRoot] <worktreeHash>    # ลบ delta.db ของ worktree ที่ปิดแล้ว
 ```
 

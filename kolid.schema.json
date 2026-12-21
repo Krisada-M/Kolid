@@ -60,7 +60,7 @@
       "additionalProperties": false,
       "properties": {
         "preToolBudgetMs": { "type": "integer", "minimum": 10, "maximum": 100, "default": 40 },
-        "postToolBudgetMs": { "type": "integer", "minimum": 50, "maximum": 1000, "default": 300 },
+        "postToolBudgetMs": { "type": "integer", "minimum": 50, "maximum": 1000, "deprecated": true, "description": "Ignored: the post-tool hook does nothing." },
         "stopMaxRetries": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 }
       }
     },

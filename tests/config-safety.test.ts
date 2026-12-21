@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { validateKolidConfig } from "../packages/harness/dist/config-safety.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI_BIN = path.join(REPO_ROOT, "packages/cli/dist/bin.js");
@@ -16,6 +17,27 @@ function makeTempRepo(): string {
   tempDirs.push(dir);
   return dir;
 }
+
+describe("deprecated post-tool surface", () => {
+  it("keeps `hook post-tool` a silent exit 0 and accepts, but no longer writes, postToolBudgetMs", () => {
+    const dir = makeTempRepo();
+    const hook = spawnSync(process.execPath, [CLI_BIN, "hook", "post-tool"], {
+      cwd: dir,
+      input: JSON.stringify({ tool_input: { file_path: "a.ts" } }),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.deepEqual([hook.status, hook.stdout, hook.stderr], [0, "", ""]);
+
+    assert.equal(runInit(dir).status, 0);
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "kolid.json"), "utf8")) as {
+      hooks: Record<string, number>;
+    };
+    assert.equal("postToolBudgetMs" in config.hooks, false);
+    config.hooks["postToolBudgetMs"] = 300;
+    assert.equal(validateKolidConfig(config).valid, true);
+  });
+});
 
 function runInit(cwd: string) {
   return spawnSync(process.execPath, [CLI_BIN, "init"], {

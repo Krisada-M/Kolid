@@ -10,7 +10,7 @@
 
 1. **Language-Agnostic Kernel:** โค้ดใน `packages/kernel`, `packages/store`, `packages/analyze` และ `packages/sarif` **ห้าม** อ้างอิงชื่อภาษา (`typescript`, `rust`, `sql`, `json`) หรือ AST ของภาษาใดโดยตรง ต้องคุยผ่าน `DomainProvider` interface และ Canonical Graph เท่านั้น
 2. **Strict Lazy-Engine Boundary:** Read path (`kolid hook`, `kolid status`, `kolid query`) ห้าม import WASM parser, SCIP runner หรือ heavy analyzer เพื่อให้ `PreToolUse` จบใน `< 40 ms`
-3. **No Bundled Compilers / No Native C++ Builds:** ห้ามฝังคอมไพเลอร์ลง repo และใช้เฉพาะ `node:sqlite` + WebAssembly (`web-tree-sitter`, `@pgsql/parser`) เพื่อให้ติดตั้งข้าม Linux/macOS/WSL2 ได้โดยไม่ต้องมี `g++`/`python3`
+3. **No Bundled Compilers / No Native C++ Builds:** ห้ามฝังคอมไพเลอร์ลง repo ใช้ `node:sqlite` และ parser ที่เขียนด้วย TypeScript เอง (ยังไม่มี WASM dependency; ถ้าเพิ่ม parser ต้องเป็น WebAssembly เท่านั้น) เพื่อให้ติดตั้งข้าม Linux/macOS/WSL2 ได้โดยไม่ต้องมี `g++`/`python3`
 4. **Honest Uncertainty Contract:** ทุก edge ต้องมี `provenance` และ `confidence` ส่งครบถึงชั้น MCP ห้ามตัดทิ้ง หาก resolve ไม่ได้หรือเจอ dynamic boundary ต้องคืน `risk: "UNKNOWN"` หรือ `NoConfidentMatch` เสมอ ห้ามเดาเงียบๆ
 5. **Zero-Destructive Config Management:** `kolid init` ห้ามใช้ `JSON.parse` ที่ fallback เป็น `{}` แล้วเขียนทับไฟล์คอนฟิกของผู้ใช้ (`.claude/settings.json`, `.gitignore`, `.mcp.json`) หากไฟล์มี syntax error หรือ merge conflict marker ให้ abort ทันที ห้ามเขียนผ่าน symlink และห้ามฝัง absolute path ลงไฟล์ที่ commit เข้า Git
 6. **Disk is Source of Truth (`O(changed)`):** ความสดใหม่ของกราฟยึด `git diff` + `content_hash` (XXH3-64) บนดิสก์ ไม่พึ่ง background file watcher ที่ค้างหรือล็อกไฟล์
@@ -29,10 +29,10 @@ kolid/
 ├── packages/
 │   ├── kernel/                 # Canonical types, SCIP URI normalizer, Provenance enum, DomainProvider interface
 │   ├── store/                  # node:sqlite wrapper (Node 22.5-26+), Base+Delta schema, UnifiedReadView, Reconciler
-│   ├── ingest/                 # Lazy-loaded: web-tree-sitter WASM, @pgsql/parser WASM, JSON parser, SCIP runner (v0.2)
+│   ├── ingest/                 # Lazy-loaded: domain registry, plugin loader, SCIP importer (v0.2)
 │   ├── analyze/                # TypeScript Bounded Reverse BFS, Cycle Detection, Scope-Balanced Ranking, Cross-Boundary Synth
 │   ├── sarif/                  # SARIF 2.1.0 Aggregator, Context-Anchored Fingerprinting, One-Way Ratchet, Pure Merge Driver
-│   ├── harness/                # Safe Lifecycle Hooks (PreToolUse/PostToolUse/Stop/WorktreeRemove) + Pure TS Policy Engine
+│   ├── harness/                # Safe Lifecycle Hooks (PreToolUse/Stop/WorktreeRemove) + Pure TS Policy Engine
 │   ├── mcp/                    # Stateless MCP Server (5 tools, compact text/markdown + structured output)
 │   └── cli/                    # Thin CLI entry (`kolid init|index|impact|diff|check|hook|mcp|status`)
 ├── packs/                      # Declarative Domain Packs (ts, rust, sql, json)
@@ -75,9 +75,9 @@ kolid/
 
 | โดเมน | Fast Local (v0.1 — จบใน 5–10 วิ) | Background / CI Upgrade (v0.2) | SARIF Gate Tool | Cross-Boundary Edges |
 | :--- | :--- | :--- | :--- | :--- |
-| **TypeScript** | `web-tree-sitter` (TS/TSX) + `tsconfig` path alias resolver | `scip-typescript` (+ CST kind + Sweep-Line calls + namespaced `local N`) | Biome (`--reporter=sarif`) | `calls`, `imports`, raw SQL/ORM -> `sql://`, route -> `openapi://` |
-| **Rust** | `web-tree-sitter` (Rust, lazy-loaded) + `Cargo.toml` workspaces | `rust-analyzer scip .` (isolated subprocess + timeout) | `cargo clippy \| clippy-sarif` + `cargo-audit` | `calls`, `implements`, `sqlx`/diesel -> `sql://`, `env::var` -> `env://` |
-| **SQL (Postgres)** | `@pgsql/parser` WASM (AST ตรงจาก PG) | ตัวเดียวกัน (deterministic 100%) | Squawk / MigrationPilot (`--format sarif`) | `sql_table`, `sql_column`, `sql_rls_policy`, `GUARDED_BY_RLS`, lock risk |
+| **TypeScript** | regex extractor + `tsconfig` path alias resolver | `scip-typescript` (+ CST kind + Sweep-Line calls + namespaced `local N`) | Biome (`--reporter=sarif`) | `calls`, `imports`, raw SQL/ORM -> `sql://`, route -> `openapi://` |
+| **Rust** | line-based extractor + `Cargo.toml` | `rust-analyzer scip .` (isolated subprocess + timeout) | `cargo clippy \| clippy-sarif` + `cargo-audit` | `calls`, `implements`, `sqlx`/diesel -> `sql://`, `env::var` -> `env://` |
+| **SQL (Postgres)** | hand-written extractor | `@pgsql/parser` WASM | Squawk / MigrationPilot (`--format sarif`) | `sql_table`, `sql_column`, `sql_rls_policy`, `GUARDED_BY_RLS`, lock risk |
 | **JSON** | Native `JSON.parse` -> `object_members` (ข้ามไฟล์ > 512 KB / lockfiles) | `oasdiff` (เทียบ `merge-base`, `--allow-external-refs=false`) | Biome JSON + JSON Schema validator | `package.json` workspaces, `openapi://` contracts, protected configs |
 
 **กฎ Cross-Boundary TS/Rust <-> SQL (กัน False Positive):**
@@ -102,7 +102,6 @@ kolid/
 | Hook Event | นโยบาย Failure | งบเวลา | หน้าที่หลัก |
 | :--- | :---: | :---: | :--- |
 | **`PreToolUse`** | **Fail-Closed (`exit 2`)** | `< 40 ms` | Parse argv จริง บล็อก Protected Paths (`.env*`, `.kolid/baseline.sarif`, `.github/workflows/*`, Hook configs) และคำสั่งทำลายล้าง |
-| **`PostToolUse`** | **Fail-Open (`exit 0`)** | `< 300 ms` | อัปเดตไฟล์ที่เพิ่งแก้ลง `delta.db` แล้วคืน top-8 upstream blast radius + SQL/API boundary impact แบบย่อ |
 | **`Stop`** | **Fail-Closed (`exit 2`)** | `< 3 s` | รัน `kolid check --fast --ratchet` + ตรวจ `test_count > 0` (เช็ค `stop_hook_active` + ลิมิต 2 รอบ กัน infinite loop) |
 | **`WorktreeRemove`** | **Fail-Open** | `< 100 ms` | ลบ `worktrees/wt-<hash>/delta.db` ที่ไม่ได้ใช้งานแล้ว |
 

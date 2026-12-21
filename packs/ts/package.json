@@ -16,7 +16,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@kolid/kernel": "workspace:*",
-    "@kolid/ingest": "workspace:*"
+    "@kolid/kernel": "workspace:*"
   }
 }

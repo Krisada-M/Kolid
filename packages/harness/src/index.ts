@@ -39,11 +39,6 @@ export {
   type StopHookDecision,
   type StopHookInput,
 } from "./stop-hook.js";
-export {
-  evaluatePostToolHook,
-  type PostToolHookDecision,
-  type PostToolImpactItem,
-} from "./post-tool-hook.js";
 export { runWorktreeRemoveHook } from "./worktree-remove-hook.js";
 export {
   evaluateUserPromptHook,
