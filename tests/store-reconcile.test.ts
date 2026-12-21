@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -18,7 +18,87 @@ function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
+/** A repo plus helpers that run the store the way the CLI does: a fresh lazy registry per run. */
+async function storeFixture(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "kolid-edges-"));
+  const stores = await mkdtemp(join(tmpdir(), "kolid-edges-db-"));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+    await rm(stores, { recursive: true, force: true });
+  });
+  git(dir, ["init", "-b", "main"]);
+  git(dir, ["config", "user.email", "test@kolid.dev"]);
+  git(dir, ["config", "user.name", "Kolid Test"]);
+
+  const lazyRegistry = () => {
+    const registry = new LazyDomainRegistry();
+    registry.register({ id: "ts", canHandle: (p) => p.endsWith(".ts"), load: async () => new TsDomainProvider() });
+    return registry;
+  };
+  const deltaDbPath = join(stores, "delta.db");
+  const write = (name: string, source: string) => writeFile(join(dir, name), `${source}\n`, "utf8");
+  const commit = (message: string, paths: string[]) => {
+    git(dir, ["add", ...paths]);
+    git(dir, ["commit", "-q", "-m", message]);
+  };
+  const buildAtHead = async (name: string) => {
+    const registry = lazyRegistry();
+    const base = { baseDbPath: join(stores, name), baseSha: git(dir, ["rev-parse", "HEAD"]) };
+    await buildBaseStore({
+      repoRoot: dir,
+      ...base,
+      extractFile: (ctx) => registry.extractFile(ctx),
+      resolveModule: (ctx) => registry.resolveModule(ctx),
+    });
+    return base;
+  };
+  const reconcile = (base: { baseDbPath: string; baseSha: string }) => {
+    const registry = lazyRegistry();
+    return reconcileWorktree({
+      worktreeRoot: dir,
+      deltaDbPath,
+      ...base,
+      extractFile: (ctx) => registry.extractFile(ctx),
+      loadResolvers: (paths) => registry.loadProviders(paths),
+      resolveModule: (ctx) => registry.resolveModule(ctx),
+    });
+  };
+  /** Callers of `ts://<target>` as the read path reports them. */
+  const callers = (base: { baseDbPath: string }, target: string) => {
+    const view = new UnifiedReadView(base.baseDbPath, deltaDbPath);
+    try {
+      return view.getIncomingEdges(`ts://${target}`).map((e) => e.sourceUri);
+    } finally {
+      view.close();
+    }
+  };
+  return { dir, write, commit, buildAtHead, reconcile, callers };
+}
+
+const HELPER = "export function helper() {}";
+const CALLER = 'import { helper } from "./util";\nexport function run() { helper(); }';
+
 describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
+  it("links a new base's unresolved refs to nodes already in the delta without re-parsing", async (t) => {
+    const { dir, write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
+    await write("app.ts", "export function run() {}");
+    commit("a", ["app.ts"]);
+    const baseA = await buildAtHead("a.db");
+    await write("util.ts", HELPER);
+    await reconcile(baseA);
+
+    // Base B is built where `util.ts` does not exist, as another worktree sharing the store would.
+    await write("app.ts", CALLER);
+    commit("b", ["app.ts"]);
+    await rm(join(dir, "util.ts"));
+    const baseB = await buildAtHead("b.db");
+    await write("util.ts", HELPER);
+
+    const report = await reconcile(baseB);
+    assert.equal(report.parsed, 0);
+    assert.deepEqual(callers(baseB, "util.ts#helper"), ["ts://app.ts#run"]);
+  });
+
   it("detects WSL2 /mnt/c paths and auto-falls back to XDG_CACHE_HOME", () => {
     assert.equal(isUnsafeWalMountPath("/mnt/c/Users/dev/kolid"), true);
     assert.equal(isUnsafeWalMountPath("/home/dev/projects/kolid"), false);

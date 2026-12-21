@@ -31,6 +31,8 @@ export interface ReconcileOptions {
   extractFile: ExtractFileFn;
   /** Lets refs that failed to resolve link once their target module appears. */
   resolveModule?: ResolveModuleFn | undefined;
+  /** Prepares `resolveModule` for delta files that are linked without being parsed in this run. */
+  loadResolvers?: ((relativePaths: readonly string[]) => Promise<unknown>) | undefined;
   maxFileBytes?: number | undefined;
 }
 
@@ -320,6 +322,8 @@ export async function reconcileWorktree(
       }
     }
 
+    if (baseSwitched) await opts.loadResolvers?.([...deltaMap.keys()]);
+
     const nowMs = Date.now();
     let retriedRefs = 0;
 
@@ -396,6 +400,26 @@ export async function reconcileWorktree(
             item.sizeBytes,
             nowMs,
           );
+      }
+
+      // The new base has its own unresolved refs; delta files that were not re-parsed must answer them too.
+      if (baseSwitched) {
+        const reparsed = new Set(parsedItems.map(({ item }) => item.path));
+        const kept = new Map<number, Array<{ name: string; symbolUri: string; filePath: string }>>();
+        const rows = deltaDb
+          .prepare(
+            "SELECT n.file_id, f.relative_path, n.name, n.symbol_uri FROM nodes n JOIN files f ON f.id = n.file_id",
+          )
+          .all() as Array<{ file_id: number; relative_path: string; name: string; symbol_uri: string }>;
+        for (const row of rows) {
+          if (reparsed.has(row.relative_path)) continue;
+          const nodes = kept.get(row.file_id) ?? [];
+          nodes.push({ name: row.name, symbolUri: row.symbol_uri, filePath: row.relative_path });
+          kept.set(row.file_id, nodes);
+        }
+        for (const [fileId, nodes] of kept) {
+          retriedRefs += retryUnresolvedRefsForNodes(deltaDb, nodes, fileId, root, opts.resolveModule, [baseDb]);
+        }
       }
 
       upsertGraphMeta(deltaDb, "base_sha", baseSha);

@@ -70,13 +70,27 @@ export class LazyDomainRegistry {
     );
   }
 
-  /**
-   * Resolves with the referencing file's provider. Only already-loaded providers answer: a
-   * link target is parsed in the same run, which loads the provider for its callers too.
-   */
+  /** Resolves with the referencing file's provider. Only loaded providers answer (see `loadProviders`). */
   resolveModule(ctx: ModuleRefContext): string | undefined {
     const match = this.match(ctx.relativePath);
     return match === undefined ? undefined : this.loaded.get(match.id)?.resolveModule?.(ctx);
+  }
+
+  private async load(registration: LazyProviderRegistration): Promise<DomainProvider> {
+    let provider = this.loaded.get(registration.id);
+    if (provider === undefined) {
+      provider = await registration.load();
+      this.loaded.set(registration.id, provider);
+    }
+    return provider;
+  }
+
+  /** Loads the providers for `relativePaths`, so `resolveModule` can answer for files not parsed in this run. */
+  async loadProviders(relativePaths: readonly string[]): Promise<void> {
+    for (const relativePath of relativePaths) {
+      const match = this.match(relativePath);
+      if (match !== undefined) await this.load(match);
+    }
   }
 
   async extractFile(ctx: DomainExtractContext): Promise<ExtractedFileResult | undefined> {
@@ -85,11 +99,7 @@ export class LazyDomainRegistry {
       return undefined;
     }
 
-    let provider = this.loaded.get(match.id);
-    if (provider === undefined) {
-      provider = await match.load();
-      this.loaded.set(match.id, provider);
-    }
+    const provider = await this.load(match);
 
     if (provider.maxFileBytes !== undefined && ctx.sizeBytes > provider.maxFileBytes) {
       return undefined;

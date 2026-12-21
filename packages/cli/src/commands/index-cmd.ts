@@ -177,6 +177,7 @@ export async function runIndexCommand(
       baseSha: paths.indexBaseSha,
       extractFile,
       resolveModule,
+      loadResolvers: (relativePaths) => registry.loadProviders(relativePaths),
     });
 
     await pruneBaseSnapshotsLru(paths.cacheRoot, 3);

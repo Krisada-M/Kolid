@@ -25,6 +25,7 @@ async function ensureFreshOverlay(cwd: string, options?: { allowPlugins?: boolea
     deltaDbPath: paths.deltaDbPath,
     baseSha: paths.baseSha,
     extractFile: (ctx) => registry.extractFile(ctx),
+    loadResolvers: (paths) => registry.loadProviders(paths),
     resolveModule: (ctx) => registry.resolveModule(ctx),
   });
   return paths;
