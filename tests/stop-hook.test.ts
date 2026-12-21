@@ -41,6 +41,56 @@ describe("kolid hook stop", () => {
   });
 });
 
+describe("kolid hook stop loop guard", () => {
+  it("counts blocks per session because Claude Code sends no retry_count", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "kolid-stop-retry-"));
+    const cache = mkdtempSync(join(tmpdir(), "kolid-stop-cache-"));
+    t.after(() => {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(cache, { recursive: true, force: true });
+    });
+    const config = (stopMaxRetries: number) =>
+      writeFileSync(join(root, "kolid.json"), JSON.stringify({
+        version: 1,
+        domains: {},
+        style: { constraints: { forbidAny: true } },
+        hooks: { stopMaxRetries },
+      }));
+    const source = join(root, "a.ts");
+    const broken = () => writeFileSync(source, "export const a: any = 1;\n");
+    const fixed = () => writeFileSync(source, "export const a = 1;\n");
+    const stop = (session: string | undefined, stop_hook_active: boolean) =>
+      spawnSync(process.execPath, [resolve("packages/cli/dist/bin.js"), "hook", "stop"], {
+        cwd: root,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: "", XDG_CACHE_HOME: cache },
+        input: JSON.stringify({ cwd: root, session_id: session, stop_hook_active }),
+        encoding: "utf8",
+        timeout: 10000,
+      }).status;
+
+    config(2);
+    broken();
+    assert.deepEqual([stop("s1", false), stop("s1", true), stop("s1", true)], [2, 2, 0]);
+    assert.equal(stop("s2", true), 2, "another session starts its own count");
+    assert.equal(stop("s1", false), 2, "a new stop chain starts over");
+
+    config(1);
+    assert.deepEqual([stop("s3", false), stop("s3", true)], [2, 0]);
+
+    config(2);
+    assert.equal(stop("s4", false), 2);
+    fixed();
+    assert.equal(stop("s4", true), 0);
+    broken();
+    assert.deepEqual([stop("s4", true), stop("s4", true), stop("s4", true)], [2, 2, 0], "a pass resets the count");
+
+    assert.deepEqual([stop(undefined, false), stop(undefined, true)], [2, 0], "nothing to count: block once");
+
+    writeFileSync(join(root, "kolid.json"), "{ invalid");
+    assert.deepEqual([stop("s5", false), stop("s5", true), stop("s5", true)], [2, 2, 0], "errors are bounded too");
+  });
+});
+
 describe("kolid hook stop root", () => {
   const CONFIG = JSON.stringify({ version: 1, domains: {}, style: { constraints: { forbidAny: true } } });
   const scratch = (t: TestContext) => {

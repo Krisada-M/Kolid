@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   assertNotSymlink,
@@ -134,12 +135,21 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
     }
     // Config, baseline and audited files are project-wide, wherever the session has `cd`ed to.
     const effectiveCwd = stopRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
-    const [{ evaluateStopHook }, { runCheckCommand }] = await Promise.all([
+    const [{ evaluateStopHook, fileRetryState }, { runCheckCommand }] = await Promise.all([
       import("@kolid/harness"),
       import("./check.js"),
     ]);
+    const cacheHome = process.env["XDG_CACHE_HOME"]?.trim() || path.join(os.homedir(), ".cache");
+    let maxRetries: number | undefined;
+    try {
+      maxRetries = readKolidConfig(effectiveCwd)?.hooks?.stopMaxRetries;
+    } catch {
+      // The gate below reports the broken config; until then the default bounds the retries.
+    }
     try {
       const decision = await evaluateStopHook(payload, {
+        maxRetries,
+        retries: fileRetryState(path.join(cacheHome, "kolid", "stop-retries"), payload.session_id),
         runCheck: async () => {
           const cfg = readKolidConfig(effectiveCwd)?.sarif;
           // sarif.tools run only behind the plugin trust gate inside runCheckCommand.

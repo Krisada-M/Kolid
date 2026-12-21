@@ -32,8 +32,10 @@ export {
 } from "./shell-tokenizer.js";
 export {
   evaluateStopHook,
+  fileRetryState,
   type EvaluateStopHookOptions,
   type StopGateCheckResult,
+  type StopRetryState,
   type StopHookDecision,
   type StopHookInput,
 } from "./stop-hook.js";
