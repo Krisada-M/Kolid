@@ -8,7 +8,8 @@ import type {
   ExtractedFileResult,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
-import { loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
+import { clearTsAliasCache, loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
+import { clearWorkspaceCache } from "./workspace-resolver.js";
 
 const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"] as const;
 
@@ -147,6 +148,13 @@ function collectExportedSymbolsFromFile(
 export class TsDomainProvider implements DomainProvider {
   readonly id = "ts";
   readonly extensions = TS_EXTS;
+
+  constructor() {
+    // One provider lives for one index/reconcile run: a long-lived server must re-read
+    // tsconfig paths and workspace manifests on the next one.
+    clearTsAliasCache();
+    clearWorkspaceCache();
+  }
 
   canHandle(relativePath: string): boolean {
     return TS_EXTS.some((ext) => relativePath.endsWith(ext));

@@ -103,18 +103,28 @@ export interface RunMcpOptions {
 }
 
 export async function runMcpCommand(cwd: string, options: RunMcpOptions = {}): Promise<void> {
-  const paths = await ensureFreshOverlay(cwd);
-  const ctx = {
-    worktreeRoot: paths.worktreeRoot,
-    baseDbPath: paths.baseDbPath,
-    deltaDbPath: paths.deltaDbPath,
+  // Fail at startup, not on the first call, when nothing is indexed.
+  await ensureFreshOverlay(cwd);
+  // Serialized: parallel HTTP calls must not reconcile the same delta store at once.
+  let previous: Promise<unknown> = Promise.resolve();
+  const resolveContext = () => {
+    const next = previous.then(async () => {
+      const paths = await ensureFreshOverlay(cwd);
+      return {
+        worktreeRoot: paths.worktreeRoot,
+        baseDbPath: paths.baseDbPath,
+        deltaDbPath: paths.deltaDbPath,
+      };
+    });
+    previous = next.catch(() => undefined);
+    return next;
   };
 
   if (options.http === true) {
     const started = await startStatelessMcpHttpServer({
       host: "127.0.0.1",
       port: options.port ?? 0,
-      resolveContext: () => ctx,
+      resolveContext,
     });
     process.stderr.write(`[kolid mcp] listening on ${started.url}\n`);
 
@@ -130,5 +140,5 @@ export async function runMcpCommand(cwd: string, options: RunMcpOptions = {}): P
     return;
   }
 
-  await startMcpStdioServer(ctx);
+  await startMcpStdioServer(resolveContext);
 }

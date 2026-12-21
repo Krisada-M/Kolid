@@ -1,11 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { McpServerContext } from "./server.js";
-import { handleMcpJsonRpcRequest, type JsonRpcRequest } from "./stdio.js";
+import { handleMcpRequest, type JsonRpcRequest } from "./stdio.js";
 
 export interface HttpMcpServerOptions {
   host?: string | undefined;
   port?: number | undefined;
-  resolveContext: (req: IncomingMessage) => McpServerContext;
+  resolveContext: (req: IncomingMessage) => McpServerContext | Promise<McpServerContext>;
 }
 
 function readBodyLimited(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
@@ -78,8 +78,7 @@ export function createStatelessMcpHttpServer(options: HttpMcpServerOptions): Ser
         return;
       }
 
-      const ctx = options.resolveContext(req);
-      const rpcResponse = handleMcpJsonRpcRequest(ctx, parsed);
+      const rpcResponse = await handleMcpRequest(() => options.resolveContext(req), parsed);
       if (rpcResponse === undefined) {
         res.writeHead(202);
         res.end();

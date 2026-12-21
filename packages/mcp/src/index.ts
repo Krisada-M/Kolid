@@ -6,7 +6,8 @@ export type {
   McpToolResponse,
 } from "./server.js";
 
-export { handleMcpJsonRpcRequest, startMcpStdioServer } from "./stdio.js";
+export { handleMcpJsonRpcRequest, handleMcpRequest, startMcpStdioServer } from "./stdio.js";
+export type { McpContextResolver } from "./stdio.js";
 export type { JsonRpcRequest, JsonRpcResponse } from "./stdio.js";
 
 export { createStatelessMcpHttpServer, startStatelessMcpHttpServer } from "./http.js";

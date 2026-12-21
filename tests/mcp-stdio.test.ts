@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -62,6 +63,77 @@ describe("MCP JSON-RPC 2.0 Stdio Handler", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  for (const transport of ["stdio", "http"] as const) {
+    it(`reconciles before each tool call and follows a re-indexed base (${transport})`, async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), "kolid-mcp-fresh-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@local", ...args], { cwd: dir });
+      const index = () => {
+        const res = spawnSync(process.execPath, [CLI_BIN, "index"], { cwd: dir, encoding: "utf8", timeout: 10000 });
+        assert.equal(res.status, 0, `kolid index failed: ${res.stderr}`);
+      };
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(join(dir, ".gitignore"), ".kolid/\n", "utf8");
+      await writeFile(join(dir, "src/index.ts"), "export function bootServer() {}\n", "utf8");
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "init");
+      index();
+
+      const args = transport === "http" ? ["mcp", "--http"] : ["mcp"];
+      const child = spawn(process.execPath, [CLI_BIN, ...args], { cwd: dir });
+      t.after(() => child.kill());
+      const readLine = (stream: NodeJS.ReadableStream) => {
+        const lines = createInterface({ input: stream })[Symbol.asyncIterator]();
+        return async () => (await lines.next()).value as string;
+      };
+      let send: (body: string) => Promise<string>;
+      if (transport === "http") {
+        const banner = await readLine(child.stderr)();
+        const url = /listening on (\S+)/.exec(banner)?.[1];
+        assert.ok(url, banner);
+        send = async (body) => (await fetch(url, { method: "POST", body })).text();
+      } else {
+        const next = readLine(child.stdout);
+        send = (body) => {
+          child.stdin.write(`${body}\n`);
+          return next();
+        };
+      }
+      let id = 0;
+      const call = async (name: string, callArgs: Record<string, unknown>) => {
+        const body = JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: callArgs } });
+        const parsed = JSON.parse(await send(body)) as {
+          result: { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+        };
+        return parsed.result;
+      };
+
+      await call("kolid_status", {});
+      await writeFile(join(dir, "src/late.ts"), "export function addedAfterStartup() {}\n", "utf8");
+      const found = await call("kolid_explore", { query: "addedAfterStartup" });
+      assert.match(found.content[0]?.text ?? "", /src\/late\.ts/);
+
+      // A path alias added while the server runs must apply to files parsed afterwards.
+      await writeFile(join(dir, "tsconfig.json"), '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}', "utf8");
+      await writeFile(
+        join(dir, "src/user.ts"),
+        'import { addedAfterStartup } from "@/late";\nexport function user() { addedAfterStartup(); }\n',
+        "utf8",
+      );
+      const impact = await call("kolid_impact", { target: "ts://src/late.ts#addedAfterStartup" });
+      assert.match(impact.content[0]?.text ?? "", /ts:\/\/src\/user\.ts#user/);
+
+      git("add", ".");
+      git("commit", "-qm", "late");
+      index();
+      const status = await call("kolid_status", {});
+      assert.equal(status.structuredContent["baseFileCount"], 4);
+      assert.equal(status.structuredContent["deltaFileCount"], 0);
+    });
+  }
 
   it("handles initialize, tools/list, and tools/call over real `kolid mcp` stdio subprocess", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kolid-mcp-e2e-"));

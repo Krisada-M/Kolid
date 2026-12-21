@@ -158,12 +158,41 @@ export function handleMcpJsonRpcRequest(
   };
 }
 
+export type McpContextResolver = () => McpServerContext | Promise<McpServerContext>;
+
+/**
+ * Resolves the store context per tool call, so a long-lived server never answers from a stale
+ * overlay. Other methods never read the context and skip that work.
+ */
+export async function handleMcpRequest(
+  resolveContext: McpContextResolver,
+  req: JsonRpcRequest,
+): Promise<JsonRpcResponse | undefined> {
+  if (req.method !== "tools/call" || req.id === undefined) {
+    return handleMcpJsonRpcRequest({ worktreeRoot: "", baseDbPath: "" }, req);
+  }
+  let ctx: McpServerContext;
+  try {
+    ctx = await resolveContext();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      jsonrpc: "2.0",
+      id: req.id,
+      result: { content: [{ type: "text", text: `Error: ${msg}` }], isError: true },
+    };
+  }
+  return handleMcpJsonRpcRequest(ctx, req);
+}
+
 /**
  * Start a line-delimited JSON-RPC 2.0 stdio MCP server (`kolid mcp`).
- * Resolves once stdin closes so callers can safely await the server lifecycle.
+ * Resolves once stdin closes and every queued request is answered.
  */
-export function startMcpStdioServer(ctx: McpServerContext): Promise<void> {
+export function startMcpStdioServer(resolveContext: McpContextResolver): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    // Requests are answered one at a time, in arrival order.
+    let queue: Promise<void> = Promise.resolve();
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
     let settled = false;
 
@@ -212,13 +241,17 @@ export function startMcpStdioServer(ctx: McpServerContext): Promise<void> {
         return;
       }
 
-      const response = handleMcpJsonRpcRequest(ctx, parsed);
-      if (response !== undefined) {
-        process.stdout.write(JSON.stringify(response) + "\n");
-      }
+      queue = queue
+        .then(async () => {
+          const response = await handleMcpRequest(resolveContext, parsed);
+          if (response !== undefined) {
+            process.stdout.write(JSON.stringify(response) + "\n");
+          }
+        })
+        .catch(fail);
     });
 
-    rl.once("close", finish);
+    rl.once("close", () => void queue.then(finish));
     rl.once("error", fail);
     process.stdin.once("end", onEnd);
     process.stdin.once("error", onError);
