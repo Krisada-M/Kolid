@@ -58,8 +58,8 @@ describe("kolid status --coverage (honest 3-layer coverage)", () => {
       ]);
 
       const text = await runStatusCommand(dir, { coverage: true });
-      assert.match(text.stdout, /supported: 3\/3 \(100\.0%\) · ts:2 go:1 · 0 failed/);
-      assert.match(text.stdout, /skipped: 4 non-code \(\.json:1 \.lock:1 \.md:1\)/);
+      assert.match(text.stdout, /coverage: files 3\/3 \(100\.0%\) · internal refs 0\.00% resolved \(2 left\) · 0 failed/);
+      assert.match(text.stdout, /1 external calls · ts:2 go:1 \| skipped: 4 non-code \(\.json:1 \.lock:1 \.md:1\)/);
 
       // Real CLI flag wiring for `status --coverage --json`.
       const cli = kolid(dir, "status", "--coverage", "--json");
@@ -74,6 +74,8 @@ describe("kolid status --coverage (honest 3-layer coverage)", () => {
       assert.deepEqual(first.coverage.zeroArtifactFiles, ["src/empty.ts"]);
       assert.equal(first.coverage["unresolvedRefCount"], 3);
       assert.equal(first.coverage["internalUnresolvedRefCount"], 2, "./ and @/ refs are internal; lodash is external");
+      assert.equal(first.coverage["externalRefCount"], 1);
+      assert.equal(first.coverage["internalRefResolvedPct"], 0, "no edges yet both internal refs are unresolved");
       assert.deepEqual(first.worktreeSync, { dirtyCount: 0, state: "in-sync", driftFiles: [] });
 
       // Uncommitted edits are drift until a reconcile (diff/impact/hook) runs.

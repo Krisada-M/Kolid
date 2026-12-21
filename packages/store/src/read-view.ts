@@ -42,6 +42,13 @@ export interface StoreCoverageSummary {
   totalObjectMembers: number;
   unresolvedRefCount: number;
   internalUnresolvedRefCount: number;
+  /**
+   * Share of in-repo references the graph resolved: edges / (edges + internal unresolved),
+   * floored to 2 decimals so it never rounds up to 100 while gaps remain. `undefined` without refs.
+   */
+  internalRefResolvedPct: number | undefined;
+  /** Unresolved references into code outside the repo (packages, runtimes); not a coverage gap. */
+  externalRefCount: number;
   topUnresolvedRefs: Array<{ targetName: string; count: number }>;
   zeroArtifactFiles: string[];
   trackedFileCount?: number | undefined;
@@ -400,6 +407,11 @@ export class UnifiedReadView {
       totalObjectMembers,
       unresolvedRefCount,
       internalUnresolvedRefCount,
+      internalRefResolvedPct:
+        totalEdges + internalUnresolvedRefCount > 0
+          ? Math.floor((totalEdges * 10000) / (totalEdges + internalUnresolvedRefCount)) / 100
+          : undefined,
+      externalRefCount: unresolvedRefCount - internalUnresolvedRefCount,
       topUnresolvedRefs: [...refCounts]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, 10)

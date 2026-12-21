@@ -88,7 +88,8 @@ function assertSafeRelativePath(worktreeRoot: string, userPath: string): string 
 
 /**
  * Two-line honest coverage summary shared by `kolid status --coverage` and the
- * `kolid index` footer: supported-code coverage, then graph quality + non-code skipped.
+ * `kolid index` footer: line 1 answers "how covered" (files parsed, in-repo references
+ * resolved); line 2 is graph size, external calls (not gaps), and non-code skipped.
  */
 export function formatCoverageLines(c: StoreCoverageSummary): [string, string] {
   const domains = Object.entries(c.byDomain).map(([id, n]) => `${id}:${n}`).join(" ") || "none";
@@ -102,9 +103,10 @@ export function formatCoverageLines(c: StoreCoverageSummary): [string, string] {
     c.unsupportedSkippedCount === undefined
       ? "n/a"
       : `${c.unsupportedSkippedCount} non-code${topExts ? ` (${topExts})` : ""}`;
+  const resolved = c.internalRefResolvedPct === undefined ? "n/a" : `${c.internalRefResolvedPct.toFixed(2)}%`;
   return [
-    `supported: ${covered}/${c.supportedTrackedFileCount ?? "?"} (${pct}) · ${domains} · ${c.failedFileCount} failed`,
-    `graph: ${c.totalNodes} nodes · ${c.totalEdges} edges · ${c.unresolvedRefCount} unresolved (${c.internalUnresolvedRefCount} internal) | skipped: ${skipped}`,
+    `coverage: files ${covered}/${c.supportedTrackedFileCount ?? "?"} (${pct}) · internal refs ${resolved} resolved (${c.internalUnresolvedRefCount} left) · ${c.failedFileCount} failed`,
+    `graph: ${c.totalNodes} nodes · ${c.totalEdges} edges · ${c.externalRefCount} external calls · ${domains} | skipped: ${skipped}`,
   ];
 }
 
