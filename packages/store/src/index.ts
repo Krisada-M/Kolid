@@ -22,10 +22,10 @@ export type { SqliteDatabase, SqliteStatement } from "./sqlite-compat.js";
 
 export {
   deleteFileArtifacts,
-  retryUnresolvedRefsForNodes,
+  retryUnresolvedRefs,
   upsertExtractedFile,
 } from "./writer.js";
-export type { ResolveModuleFn, WriteFileRecordMeta } from "./writer.js";
+export type { ExportedSymbol, ResolveModuleFn, WriteFileRecordMeta } from "./writer.js";
 
 export { buildBaseStore, reconcileWorktree } from "./reconcile.js";
 export type {

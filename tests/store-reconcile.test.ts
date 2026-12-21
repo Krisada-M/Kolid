@@ -193,6 +193,28 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.deepEqual(callers(baseB, "util.ts#helper"), []);
   });
 
+  it("links refs through a barrel added later, from base and delta callers alike", async (t) => {
+    const { dir, write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
+    const caller = (fn: string) =>
+      `import { starred, named } from "./kit";\nexport function ${fn}() { starred(); named(); }`;
+    await write("app.ts", caller("run"));
+    commit("a", ["app.ts"]);
+    const base = await buildAtHead("a.db");
+    await write("late.ts", caller("late"));
+    await reconcile(base);
+
+    await mkdir(join(dir, "kit"));
+    await write("kit/star.ts", "export function starred() {}");
+    await write("kit/named.ts", "export function named() {}");
+    await write("kit/index.ts", 'export * from "./star";\nexport { named } from "./named";');
+    await reconcile(base);
+
+    for (const symbol of ["kit/index.ts#starred", "kit/index.ts#named"]) {
+      assert.deepEqual(callers(base, symbol).sort(), ["ts://app.ts#run", "ts://late.ts#late"], symbol);
+    }
+    assert.ok(callers(base, "kit/star.ts#starred").includes("ts://kit/index.ts#starred"));
+  });
+
   it("links a ref to an overloaded function, whose declarations share one symbol", async (t) => {
     const { write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
     await write("app.ts", CALLER);

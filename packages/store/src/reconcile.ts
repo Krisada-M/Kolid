@@ -14,7 +14,8 @@ import {
 } from "./sqlite-compat.js";
 import {
   deleteFileArtifacts,
-  retryUnresolvedRefsForNodes,
+  queryExports,
+  retryUnresolvedRefs,
   upsertExtractedFile,
   type ResolveModuleFn,
 } from "./writer.js";
@@ -386,9 +387,9 @@ export async function reconcileWorktree(
           nowMs,
         });
 
-        retriedRefs += retryUnresolvedRefsForNodes(
+        retriedRefs += retryUnresolvedRefs(
           deltaDb,
-          extracted.nodes.map((n) => ({ name: n.name, symbolUri: n.symbolUri, filePath: item.path, fileId })),
+          queryExports(deltaDb, "WHERE fileId = ?", fileId),
           root,
           opts.resolveModule,
         );
@@ -412,28 +413,23 @@ export async function reconcileWorktree(
 
       // Base refs are matched against every delta node, parsed now or earlier, once all writes are in.
       if (changed) {
-        const nodes = deltaDb
-          .prepare(
-            `SELECT n.name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
-             FROM nodes n JOIN files f ON f.id = n.file_id`,
-          )
-          .all() as Array<{ name: string; symbolUri: string; filePath: string; fileId: number }>;
         const hidden = new Set(
           deltaDb.prepare("SELECT relative_path FROM tombstones").all().map((r) => String(r["relative_path"])),
         );
-        retriedRefs += retryUnresolvedRefsForNodes(deltaDb, nodes, root, opts.resolveModule, { db: baseDb, hidden });
+        retriedRefs += retryUnresolvedRefs(deltaDb, queryExports(deltaDb), root, opts.resolveModule, {
+          db: baseDb,
+          hidden,
+        });
 
         // The other direction: delta callers whose target is now visible in the base.
-        const baseByName = baseDb.prepare(
-          `SELECT n.name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
-           FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.name = ?`,
+        const wanted = deltaDb.prepare("SELECT DISTINCT name_tail FROM unresolved_refs").all().map((r) => r["name_tail"]);
+        const inBase = queryExports(baseDb, "WHERE name IN (SELECT value FROM json_each(?))", JSON.stringify(wanted));
+        retriedRefs += retryUnresolvedRefs(
+          deltaDb,
+          inBase.filter((symbol) => !hidden.has(symbol.filePath)),
+          root,
+          opts.resolveModule,
         );
-        const baseNodes = deltaDb
-          .prepare("SELECT DISTINCT name_tail FROM unresolved_refs")
-          .all()
-          .flatMap((r) => baseByName.all(String(r["name_tail"])) as typeof nodes)
-          .filter((node) => !hidden.has(node.filePath));
-        retriedRefs += retryUnresolvedRefsForNodes(deltaDb, baseNodes, root, opts.resolveModule);
       }
 
       upsertGraphMeta(deltaDb, "base_sha", baseSha);
@@ -652,27 +648,21 @@ export async function buildBaseStore(options: {
         if (!keep.has(relPath)) deleteFileArtifacts(db, relPath);
       }
 
-      const insertedAllNodes: Array<{ name: string; symbolUri: string; filePath: string; fileId: number }> = [];
       for (const entry of extractedList) {
         if (entry.extracted.parseStatus === "failed") failedFiles++;
-        const fileId = upsertExtractedFile(db, entry.extracted, {
+        upsertExtractedFile(db, entry.extracted, {
           contentHash: entry.contentHash,
           mtimeMs: entry.mtimeMs,
           sizeBytes: entry.sizeBytes,
           nowMs,
         });
-        for (const n of entry.extracted.nodes) {
-          insertedAllNodes.push({ name: n.name, symbolUri: n.symbolUri, filePath: entry.extracted.relativePath, fileId });
-        }
       }
-      if (insertedAllNodes.length > 0) {
-        retriedRefs = retryUnresolvedRefsForNodes(
-          db,
-          insertedAllNodes,
-          root,
-          options.resolveModule && ((ctx) => options.resolveModule!({ ...ctx, files })),
-        );
-      }
+      retriedRefs = retryUnresolvedRefs(
+        db,
+        queryExports(db),
+        root,
+        options.resolveModule && ((ctx) => options.resolveModule!({ ...ctx, files })),
+      );
 
       const upsertMeta = db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)");
       if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);

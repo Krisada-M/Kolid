@@ -137,23 +137,47 @@ export function upsertExtractedFile(
 
 export type ResolveModuleFn = (ctx: ModuleRefContext) => string | undefined;
 
+/** A name a file makes importable, and the symbol a ref to it should point at. */
+export interface ExportedSymbol {
+  name: string;
+  symbolUri: string;
+  filePath: string;
+  fileId: number;
+}
+
 /**
- * Retry previously failed `unresolved_refs` of the form `<module>#<name>`: a ref links to a
- * newly added node only when its module resolves to that node's file. External modules, and
- * refs without a resolver, are never linked by name alone.
+ * Exports per file: its declarations, plus the aliases its `reexports` edges create
+ * (`<barrel>#name` -> `<target>#name`), so a barrel added later answers refs like any module.
  */
-export function retryUnresolvedRefsForNodes(
+const EXPORTS_SQL = `
+  SELECT n.name AS name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
+    FROM nodes n JOIN files f ON f.id = n.file_id
+  UNION ALL
+  SELECT substr(e.source_uri, instr(e.source_uri, '#') + 1), e.source_uri, f.relative_path, e.file_id
+    FROM edges e JOIN files f ON f.id = e.file_id
+   WHERE e.kind = 'reexports' AND instr(e.source_uri, '#') > 0`;
+
+export function queryExports(db: SqliteDatabase, where = "", ...params: unknown[]): ExportedSymbol[] {
+  return db.prepare(`SELECT * FROM (${EXPORTS_SQL}) ${where}`).all(...params) as unknown as ExportedSymbol[];
+}
+
+/**
+ * Retry previously failed `unresolved_refs` of the form `<module>#<name>`: a ref links to an
+ * export only when its module resolves to the exporting file. External modules, and refs
+ * without a resolver, are never linked by name alone.
+ */
+export function retryUnresolvedRefs(
   targetDb: SqliteDatabase,
-  newNodes: ReadonlyArray<{ name: string; symbolUri: string; filePath: string; fileId: number }>,
+  exported: readonly ExportedSymbol[],
   repoRoot: string,
   resolveModule: ResolveModuleFn | undefined,
   /** Refs held by the Base Store; callers in `hidden` are superseded by the delta. */
   base?: { db: SqliteDatabase; hidden: ReadonlySet<string> },
 ): number {
-  if (newNodes.length === 0 || resolveModule === undefined) return 0;
+  if (exported.length === 0 || resolveModule === undefined) return 0;
 
-  const byTail = new Map<string, Array<{ symbolUri: string; filePath: string; fileId: number }>>();
-  for (const n of newNodes) {
+  const byTail = new Map<string, ExportedSymbol[]>();
+  for (const n of exported) {
     const list = byTail.get(n.name);
     if (list !== undefined) {
       list.push(n);
