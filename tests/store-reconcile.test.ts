@@ -193,6 +193,19 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.deepEqual(callers(baseB, "util.ts#helper"), []);
   });
 
+  it("links a ref to an overloaded function, whose declarations share one symbol", async (t) => {
+    const { write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
+    await write("app.ts", CALLER);
+    commit("a", ["app.ts"]);
+    const base = await buildAtHead("a.db");
+    await write(
+      "util.ts",
+      "export function helper(a: string): void;\nexport function helper(a: number): void;\nexport function helper() {}",
+    );
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), ["ts://app.ts#run"]);
+  });
+
   it("detects WSL2 /mnt/c paths and auto-falls back to XDG_CACHE_HOME", () => {
     assert.equal(isUnsafeWalMountPath("/mnt/c/Users/dev/kolid"), true);
     assert.equal(isUnsafeWalMountPath("/home/dev/projects/kolid"), false);

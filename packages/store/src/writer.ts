@@ -199,9 +199,10 @@ export function retryUnresolvedRefsForNodes(
           relativePath: row.source_file_path,
           specifier: row.target_name.slice(0, hash),
         });
+        // Overloads are several nodes with one symbol; only distinct symbols are ambiguous.
         const matches = candidates.filter((c) => c.filePath === moduleFile);
-        const target = matches.length === 1 ? matches[0] : undefined;
-        if (target === undefined) continue;
+        const target = matches[0];
+        if (target === undefined || matches.some((c) => c.symbolUri !== target.symbolUri)) continue;
         insertEdge.run(
           row.source_uri,
           target.symbolUri,
