@@ -3,10 +3,12 @@ import type { Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DomainExtractContext, ExtractedFileResult } from "@kolid/kernel/graph-types";
-import { hashContent, toCanonicalPosixPath } from "./hash.js";
+import { listGitTreeBlobs, readGitBlobs } from "./git-files.js";
+import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
   openReadOnlyDb,
   openWritableDb,
+  readStoreMeta,
   runImmediateTransaction,
   type SqliteDatabase,
 } from "./sqlite-compat.js";
@@ -90,14 +92,6 @@ function parseGitDiffNameStatusZ(raw: string | undefined): string[] {
   return paths;
 }
 
-function isBinaryBuffer(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, 4096);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
 function isSafeInsideRoot(root: string, absPath: string): boolean {
   const rel = relative(root, absPath);
   if (rel === "" || isAbsolute(rel)) return false;
@@ -143,11 +137,16 @@ export async function reconcileWorktree(
 
   try {
     const meta = readGraphMeta(deltaDb);
-    const baseSwitched = meta["base_sha"] !== opts.baseSha;
+    // The SHA recorded inside the Base Store describes its content; trust it over the caller's guess.
+    const baseMeta = readStoreMeta(baseDb);
+    const baseSha = baseMeta["base_sha"] ?? opts.baseSha;
+    const baseBuildId = baseMeta["build_id"] ?? "";
+    const baseSwitched =
+      meta["base_sha"] !== baseSha || (meta["base_build_id"] ?? "") !== baseBuildId;
 
     const diffRaw =
-      opts.baseSha !== "WORKTREE"
-        ? tryGitExec(root, ["diff", "--name-status", "-z", opts.baseSha])
+      baseSha !== "WORKTREE"
+        ? tryGitExec(root, ["diff", "--name-status", "-z", baseSha])
         : undefined;
     const untrackedRaw = tryGitExec(root, [
       "ls-files",
@@ -181,7 +180,7 @@ export async function reconcileWorktree(
     if (!baseSwitched && candidatePaths.size === 0 && meta["head_sha"] === headSha) {
       return {
         status: "fresh",
-        baseSha: opts.baseSha,
+        baseSha,
         headSha,
         reverted: 0,
         deleted: 0,
@@ -379,14 +378,15 @@ export async function reconcileWorktree(
           );
       }
 
-      upsertGraphMeta(deltaDb, "base_sha", opts.baseSha);
+      upsertGraphMeta(deltaDb, "base_sha", baseSha);
+      upsertGraphMeta(deltaDb, "base_build_id", baseBuildId);
       upsertGraphMeta(deltaDb, "head_sha", headSha);
       upsertGraphMeta(deltaDb, "last_reconcile_ms", String(nowMs));
     });
 
     return {
       status: "reconciled",
-      baseSha: opts.baseSha,
+      baseSha,
       headSha,
       reverted: toDeleteFromDelta.length,
       deleted: toMarkDeletedInBase.length,
@@ -400,9 +400,7 @@ export async function reconcileWorktree(
   }
 }
 
-/**
- * Full build of a Base Store from disk files (used by `kolid index`).
- */
+
 export type IndexProgressPhase = "discover" | "extract" | "commit" | "done";
 
 export interface IndexProgressEvent {
@@ -417,10 +415,30 @@ export interface IndexProgressEvent {
   edgesCount?: number | undefined;
 }
 
+interface BaseSourceFile {
+  relPath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  /** Git blob id when the content comes from the object store. */
+  oid?: string | undefined;
+}
+
+const GIT_BLOB_CHUNK = 256;
+
+/**
+ * Full build of a Base Store (used by `kolid index`).
+ *
+ * With a committed `baseSha`, files and contents come from the Git object store at that
+ * commit, so uncommitted edits and untracked files never leak into `base-<sha>.db`; they
+ * belong to the Worktree Delta Overlay. Without one (non-Git directory or no commit yet),
+ * the store is built from the files on disk.
+ */
 export async function buildBaseStore(options: {
   repoRoot: string;
   baseDbPath: string;
   extractFile: ExtractFileFn;
+  baseSha?: string | undefined;
+  meta?: Readonly<Record<string, string>> | undefined;
   ignoreDirs?: readonly string[] | undefined;
   maxFileBytes?: number | undefined;
   onProgress?: ((event: IndexProgressEvent) => void) | undefined;
@@ -438,36 +456,45 @@ export async function buildBaseStore(options: {
       "coverage",
     ],
   );
+  const fromGit = options.baseSha !== undefined && options.baseSha !== "WORKTREE";
 
   const emitProgress = options.onProgress;
   emitProgress?.({ phase: "discover", completed: 0, total: 0 });
 
-  const filePaths: string[] = [];
-  async function walk(dir: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (ignoreSet.has(entry.name)) continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full);
-      } else if (entry.isFile()) {
-        filePaths.push(toCanonicalPosixPath(relative(root, full)));
-        if (filePaths.length % 20 === 0) {
-          emitProgress?.({
-            phase: "discover",
-            completed: filePaths.length,
-            total: filePaths.length,
+  const sources: BaseSourceFile[] = [];
+  if (fromGit) {
+    const blobs = listGitTreeBlobs(root, options.baseSha!);
+    if (blobs === undefined) {
+      throw new Error(`Cannot read Git tree for base ${options.baseSha!} in ${root}`);
+    }
+    for (const blob of blobs) {
+      if (blob.path.split("/").some((segment) => ignoreSet.has(segment))) continue;
+      sources.push({ relPath: blob.path, sizeBytes: blob.sizeBytes, mtimeMs: 0, oid: blob.oid });
+    }
+  } else {
+    async function walk(dir: string): Promise<void> {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (ignoreSet.has(entry.name)) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile()) {
+          const stat = await lstat(full);
+          sources.push({
+            relPath: toCanonicalPosixPath(relative(root, full)),
+            sizeBytes: stat.size,
+            mtimeMs: Math.trunc(stat.mtimeMs),
           });
+          if (sources.length % 20 === 0) {
+            emitProgress?.({ phase: "discover", completed: sources.length, total: sources.length });
+          }
         }
       }
     }
+    await walk(root);
   }
-  await walk(root);
-  emitProgress?.({
-    phase: "discover",
-    completed: filePaths.length,
-    total: filePaths.length,
-  });
+  emitProgress?.({ phase: "discover", completed: sources.length, total: sources.length });
 
   const extractedList: Array<{
     extracted: ExtractedFileResult;
@@ -478,38 +505,41 @@ export async function buildBaseStore(options: {
 
   let totalNodes = 0;
   let totalEdges = 0;
-  const totalFiles = filePaths.length;
+  const totalFiles = sources.length;
   const BATCH_SIZE = 16;
+  let blobCache = new Map<string, Buffer>();
+  let blobCacheEnd = 0;
 
   for (let batchStart = 0; batchStart < totalFiles; batchStart += BATCH_SIZE) {
-    const batch = filePaths.slice(batchStart, batchStart + BATCH_SIZE);
+    if (fromGit && batchStart >= blobCacheEnd) {
+      blobCacheEnd = batchStart + GIT_BLOB_CHUNK;
+      const chunk = sources
+        .slice(batchStart, blobCacheEnd)
+        .filter((s) => s.sizeBytes <= maxFileBytes);
+      blobCache = await readGitBlobs(root, chunk.map((s) => s.oid!));
+    }
+    const batch = sources.slice(batchStart, batchStart + BATCH_SIZE);
     const batchResults = await Promise.all(
-      batch.map(async (relPath) => {
-        const absPath = resolve(root, relPath);
-        const stat = await lstat(absPath);
-        if (!stat.isFile() || stat.size > maxFileBytes) {
-          return { relPath, item: undefined };
-        }
-        const buf = await readFile(absPath);
-        if (isBinaryBuffer(buf)) {
-          return { relPath, item: undefined };
-        }
+      batch.map(async (source) => {
+        const relPath = source.relPath;
+        if (source.sizeBytes > maxFileBytes) return { relPath, item: undefined };
+        const buf =
+          source.oid !== undefined ? blobCache.get(source.oid) : await readFile(resolve(root, relPath));
+        if (buf === undefined || isBinaryBuffer(buf)) return { relPath, item: undefined };
         const extracted = await options.extractFile({
           repoRoot: root,
           relativePath: relPath,
           sourceText: buf.toString("utf8"),
-          sizeBytes: stat.size,
+          sizeBytes: buf.length,
         });
-        if (extracted === undefined) {
-          return { relPath, item: undefined };
-        }
+        if (extracted === undefined) return { relPath, item: undefined };
         return {
           relPath,
           item: {
             extracted,
             contentHash: hashContent(buf),
-            mtimeMs: Math.trunc(stat.mtimeMs),
-            sizeBytes: stat.size,
+            mtimeMs: source.mtimeMs,
+            sizeBytes: buf.length,
           },
         };
       }),
@@ -552,6 +582,13 @@ export async function buildBaseStore(options: {
     let retriedRefs = 0;
 
     runImmediateTransaction(db, () => {
+      // A rebuild replaces the snapshot: drop rows for paths no longer part of it.
+      const keep = new Set(extractedList.map((entry) => entry.extracted.relativePath));
+      for (const row of db.prepare("SELECT relative_path FROM files").all()) {
+        const relPath = String(row["relative_path"]);
+        if (!keep.has(relPath)) deleteFileArtifacts(db, relPath);
+      }
+
       const insertedAllNodes: Array<{ name: string; symbolUri: string; fileId: number }> = [];
       for (const entry of extractedList) {
         if (entry.extracted.parseStatus === "failed") failedFiles++;
@@ -571,6 +608,14 @@ export async function buildBaseStore(options: {
           insertedAllNodes,
           insertedAllNodes[0]!.fileId,
         );
+      }
+
+      const upsertMeta = db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)");
+      if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);
+      upsertMeta.run("base_source", fromGit ? "git" : "worktree");
+      upsertMeta.run("build_id", String(nowMs));
+      for (const [key, value] of Object.entries(options.meta ?? {})) {
+        upsertMeta.run(key, value);
       }
     });
 

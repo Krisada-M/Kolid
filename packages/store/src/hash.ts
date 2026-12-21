@@ -4,6 +4,14 @@ export function hashContent(buf: Buffer | string): string {
   return createHash("sha256").update(buf).digest("hex").slice(0, 32);
 }
 
+export function isBinaryBuffer(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < sampleLen; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
 export function hashPathKey(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex").slice(0, 16);
 }

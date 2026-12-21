@@ -1,4 +1,4 @@
-export { KOLID_MCP_TOOLS, invokeKolidMcpTool } from "./server.js";
+export { KOLID_MCP_TOOLS, formatCoverageLines, invokeKolidMcpTool } from "./server.js";
 export type {
   KolidMcpToolName,
   McpServerContext,

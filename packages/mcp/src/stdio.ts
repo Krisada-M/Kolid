@@ -50,7 +50,12 @@ const TOOL_SCHEMAS: Record<KolidMcpToolName, Record<string, unknown>> = {
   },
   kolid_status: {
     type: "object",
-    properties: {},
+    properties: {
+      coverage: {
+        type: "boolean",
+        description: "Include 3-layer honest project coverage and worktree sync diagnostics",
+      },
+    },
   },
 };
 

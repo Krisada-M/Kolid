@@ -56,8 +56,16 @@ export async function runCli(
       return out.exitCode;
     }
     case "status": {
+      const unknown = rest.filter((arg) => arg !== "--coverage" && arg !== "--json");
+      if (unknown.length > 0) {
+        process.stderr.write(`kolid status: unknown option "${unknown[0]}". Usage: kolid status [--coverage] [--json]\n`);
+        return 1;
+      }
       const { runStatusCommand } = await import("./commands/query-cmds.js");
-      const out = await runStatusCommand(cwd);
+      const out = await runStatusCommand(cwd, {
+        coverage: rest.includes("--coverage"),
+        json: rest.includes("--json"),
+      });
       process.stdout.write(out.stdout);
       return out.exitCode;
     }

@@ -16,6 +16,8 @@ function domainProvider(value: unknown, id: string): DomainProvider {
     typeof provider["extract"] !== "function" ||
     (provider["fileNames"] !== undefined &&
       (!Array.isArray(provider["fileNames"]) || !provider["fileNames"].every((name: unknown) => typeof name === "string" && name.length > 0))) ||
+    (provider["excludedFileNames"] !== undefined &&
+      (!Array.isArray(provider["excludedFileNames"]) || !provider["excludedFileNames"].every((name: unknown) => typeof name === "string" && name.length > 0))) ||
     (provider["maxFileBytes"] !== undefined &&
       (typeof provider["maxFileBytes"] !== "number" || !Number.isSafeInteger(provider["maxFileBytes"]) || provider["maxFileBytes"] <= 0))
   ) {

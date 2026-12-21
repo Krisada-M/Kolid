@@ -63,6 +63,8 @@ export interface DomainProvider {
   readonly id: string;
   readonly extensions: readonly string[];
   readonly fileNames?: readonly string[] | undefined;
+  /** Exact file names the provider deliberately skips even though their extension matches. */
+  readonly excludedFileNames?: readonly string[] | undefined;
   readonly maxFileBytes?: number | undefined;
   canHandle(relativePath: string): boolean;
   extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> | ExtractedFileResult;

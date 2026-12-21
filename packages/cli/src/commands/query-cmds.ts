@@ -64,12 +64,22 @@ export async function runDiffCommand(
   return { exitCode: 0, stdout: res.text };
 }
 
-export async function runStatusCommand(cwd: string): Promise<{ exitCode: 0; stdout: string }> {
+export interface RunStatusOptions {
+  coverage?: boolean | undefined;
+  json?: boolean | undefined;
+}
+
+export async function runStatusCommand(
+  cwd: string,
+  options: RunStatusOptions = {},
+): Promise<{ exitCode: 0; stdout: string }> {
   const paths = await resolveWorktreeStorePaths(cwd);
-  if (!existsSync(paths.baseDbPath)) {
+  if (!paths.baseExists) {
     return {
       exitCode: 0,
-      stdout: `[kolid status] Not indexed yet (expected ${paths.baseDbPath}). Run 'kolid index'.\n`,
+      stdout: options.json === true
+        ? `${JSON.stringify({ indexed: false, expectedBaseDbPath: paths.indexBaseDbPath }, null, 2)}\n`
+        : `[kolid status] Not indexed yet (expected ${paths.indexBaseDbPath}). Run 'kolid index'.\n`,
     };
   }
   const res = invokeKolidMcpTool(
@@ -79,9 +89,12 @@ export async function runStatusCommand(cwd: string): Promise<{ exitCode: 0; stdo
       deltaDbPath: existsSync(paths.deltaDbPath) ? paths.deltaDbPath : undefined,
     },
     "kolid_status",
-    {},
+    options.coverage === true ? { coverage: true } : {},
   );
-  return { exitCode: 0, stdout: res.text };
+  return {
+    exitCode: 0,
+    stdout: options.json === true ? `${JSON.stringify(res.structuredContent, null, 2)}\n` : res.text,
+  };
 }
 
 export interface RunMcpOptions {

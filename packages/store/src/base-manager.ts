@@ -2,12 +2,17 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { readBaseStoreSha } from "./sqlite-compat.js";
 
 export interface SelectedBaseSnapshot {
+  /** SHA whose content the readable snapshot at `dbPath` holds. */
   sha: string;
   dbPath: string;
   exists: boolean;
   isShallow: boolean;
+  /** Exact merge-base SHA: the only valid write target for a rebuild. */
+  targetSha: string;
+  targetDbPath: string;
 }
 
 export interface PruneReport {
@@ -53,6 +58,10 @@ export function resolveMergeBaseSha(
  * Select the nearest ancestor base-<sha>.db snapshot already present in
  * `<cacheRoot>/bases/` using Git commit distance (`rev-list --count`),
  * falling back to the target merge-base SHA if none exists yet.
+ *
+ * Snapshots are trusted only through the `base_sha` recorded in their `meta` table;
+ * stores without it predate commit-pure builds and may hold uncommitted content.
+ * The returned snapshot is for reading only: rebuilds must write `targetDbPath`.
  */
 export async function selectNearestBaseSnapshot(options: {
   worktreeRoot: string;
@@ -69,12 +78,14 @@ export async function selectNearestBaseSnapshot(options: {
   );
 
   const exactPath = join(basesDir, `base-${targetSha.slice(0, 12)}.db`);
-  if (existsSync(exactPath)) {
-    return { sha: targetSha, dbPath: exactPath, exists: true, isShallow };
+  const target = { targetSha, targetDbPath: exactPath };
+  const missing = { sha: targetSha, dbPath: exactPath, exists: false, isShallow, ...target };
+  if (existsSync(exactPath) && readBaseStoreSha(exactPath) === targetSha) {
+    return { ...missing, exists: true };
   }
 
   if (!existsSync(basesDir) || targetSha === "WORKTREE") {
-    return { sha: targetSha, dbPath: exactPath, exists: false, isShallow };
+    return missing;
   }
 
   const entries = await readdir(basesDir);
@@ -83,10 +94,10 @@ export async function selectNearestBaseSnapshot(options: {
   let bestDist = Number.POSITIVE_INFINITY;
 
   for (const name of entries) {
-    const match = /^base-([0-9a-f]{7,40})\.db$/.exec(name);
-    if (match?.[1] === undefined) continue;
-    const candidateShort = match[1];
-    const fullCandidate = tryGit(root, ["rev-parse", "--verify", candidateShort]);
+    if (!/^base-[0-9a-f]{7,40}\.db$/.test(name)) continue;
+    const recordedSha = readBaseStoreSha(join(basesDir, name));
+    if (recordedSha === undefined) continue;
+    const fullCandidate = tryGit(root, ["rev-parse", "--verify", `${recordedSha}^{commit}`]);
     if (fullCandidate === undefined) continue;
 
     // Check if candidate is an ancestor of HEAD
@@ -103,10 +114,10 @@ export async function selectNearestBaseSnapshot(options: {
   }
 
   if (bestSha !== undefined && bestPath !== undefined) {
-    return { sha: bestSha, dbPath: bestPath, exists: true, isShallow };
+    return { sha: bestSha, dbPath: bestPath, exists: true, isShallow, ...target };
   }
 
-  return { sha: targetSha, dbPath: exactPath, exists: false, isShallow };
+  return missing;
 }
 
 /**

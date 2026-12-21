@@ -1,5 +1,8 @@
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Provenance } from "@kolid/kernel/graph-types";
-import { openReadOnlyDb, type SqliteDatabase } from "./sqlite-compat.js";
+import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
+import { openReadOnlyDb, readStoreMeta, type SqliteDatabase } from "./sqlite-compat.js";
 
 export interface StoredNodeRow {
   symbolUri: string;
@@ -23,6 +26,50 @@ export interface StoredEdgeRow {
   provenance: Provenance;
   confidence: number;
 }
+
+export interface DeltaChangeRow {
+  filePath: string;
+  status: "added" | "modified" | "deleted";
+  contentHash: string | null;
+}
+
+export interface StoreCoverageSummary {
+  totalIndexedFiles: number;
+  byDomain: Record<string, number>;
+  failedFileCount: number;
+  totalNodes: number;
+  totalEdges: number;
+  totalObjectMembers: number;
+  unresolvedRefCount: number;
+  internalUnresolvedRefCount: number;
+  topUnresolvedRefs: Array<{ targetName: string; count: number }>;
+  zeroArtifactFiles: string[];
+  trackedFileCount?: number | undefined;
+  supportedTrackedFileCount?: number | undefined;
+  coveredSupportedFileCount?: number | undefined;
+  supportedCoveragePct?: number | undefined;
+  unsupportedSkippedCount?: number | undefined;
+  unindexedByExtension?: Record<string, number> | undefined;
+}
+
+export interface WorktreeSyncDiagnostics {
+  dirtyCount: number;
+  state: "in-sync" | "drift-detected";
+  driftFiles: string[];
+}
+
+/** Extension key used for coverage buckets: lowercased `.ext`, or `(none)`. */
+function extensionKey(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot).toLowerCase() : "(none)";
+}
+
+function sortedCounts(counts: Map<string, number>): Record<string, number> {
+  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
+}
+
+const MAX_SYNC_FILE_BYTES = 2 * 1024 * 1024;
 
 export interface StoreStatusSummary {
   baseFileCount: number;
@@ -63,6 +110,19 @@ export class UnifiedReadView {
 
   getTombstones(): ReadonlySet<string> {
     return this.tombstones;
+  }
+
+  /** Every path the Worktree Delta Overlay tracks against the Base Store, sorted by path. */
+  getDeltaChanges(): DeltaChangeRow[] {
+    if (this.deltaDb === undefined) return [];
+    return this.deltaDb
+      .prepare("SELECT relative_path, status, content_hash FROM delta_files ORDER BY relative_path")
+      .all()
+      .map((r) => ({
+        filePath: String(r["relative_path"]),
+        status: r["status"] as DeltaChangeRow["status"],
+        contentHash: (r["content_hash"] as string | null) ?? null,
+      }));
   }
 
   findNodesByUriOrName(query: string, limit = 50): StoredNodeRow[] {
@@ -241,6 +301,194 @@ export class UnifiedReadView {
       deltaFileCount: Number(deltaCountRow?.cnt ?? 0),
       tombstoneCount: this.tombstones.size,
       failedFiles,
+    };
+  }
+
+  /**
+   * Honest coverage over Delta + non-tombstoned Base files. With `trackedFiles`, the
+   * provider matcher metadata recorded at index time splits them into supported code
+   * vs unsupported (non-code) files, so non-code never dilutes the coverage percentage.
+   */
+  getCoverageSummary(trackedFiles?: readonly string[]): StoreCoverageSummary {
+    const fileQuery = `
+      SELECT f.relative_path, f.domain_id, f.parse_status,
+             (SELECT COUNT(*) FROM nodes WHERE file_id = f.id) AS n,
+             (SELECT COUNT(*) FROM edges WHERE file_id = f.id) AS e,
+             (SELECT COUNT(*) FROM object_members WHERE file_id = f.id) AS m
+      FROM files f
+    `;
+    const refQuery = `
+      SELECT f.relative_path, u.target_name, COUNT(*) AS c
+      FROM unresolved_refs u
+      JOIN files f ON f.id = u.file_id
+      GROUP BY f.relative_path, u.target_name
+    `;
+    const files = new Map<string, { domain: string; ok: boolean; n: number; e: number; m: number }>();
+    const refCounts = new Map<string, number>();
+    const collect = (db: SqliteDatabase, isBase: boolean): void => {
+      const fromDelta = new Set(files.keys());
+      const hidden = (p: string): boolean => isBase && (this.tombstones.has(p) || fromDelta.has(p));
+      for (const r of db.prepare(fileQuery).all()) {
+        const path = String(r["relative_path"]);
+        if (hidden(path)) continue;
+        files.set(path, {
+          domain: String(r["domain_id"]),
+          ok: r["parse_status"] === "ok",
+          n: Number(r["n"]),
+          e: Number(r["e"]),
+          m: Number(r["m"]),
+        });
+      }
+      for (const r of db.prepare(refQuery).all()) {
+        if (hidden(String(r["relative_path"]))) continue;
+        const target = String(r["target_name"]);
+        refCounts.set(target, (refCounts.get(target) ?? 0) + Number(r["c"]));
+      }
+    };
+    if (this.deltaDb !== undefined) collect(this.deltaDb, false);
+    collect(this.baseDb, true);
+
+    const byDomain = new Map<string, number>();
+    const zeroArtifactFiles: string[] = [];
+    let failedFileCount = 0;
+    let totalNodes = 0;
+    let totalEdges = 0;
+    let totalObjectMembers = 0;
+    for (const [path, f] of files) {
+      byDomain.set(f.domain, (byDomain.get(f.domain) ?? 0) + 1);
+      if (!f.ok) failedFileCount++;
+      else if (f.n + f.e + f.m === 0) zeroArtifactFiles.push(path);
+      totalNodes += f.n;
+      totalEdges += f.e;
+      totalObjectMembers += f.m;
+    }
+
+    // Paths inside the repo (files, extension-less stems, directories) for internal-ref detection.
+    const repoPaths = new Set<string>();
+    for (const path of trackedFiles ?? files.keys()) {
+      repoPaths.add(path);
+      const dot = path.lastIndexOf(".");
+      if (dot > path.lastIndexOf("/") + 1) repoPaths.add(path.slice(0, dot));
+      for (let slash = path.indexOf("/"); slash > 0; slash = path.indexOf("/", slash + 1)) {
+        repoPaths.add(path.slice(0, slash));
+      }
+    }
+    // Ref targets may carry a `#member` fragment; only the module/path part decides locality.
+    const isInternalRef = (target: string): boolean => {
+      const spec = target.split("#", 1)[0] ?? target;
+      return (
+        spec.startsWith("./") ||
+        spec.startsWith("../") ||
+        spec.startsWith("@/") ||
+        (spec.includes("/") && repoPaths.has(toCanonicalPosixPath(spec).replace(/^\/+/, "")))
+      );
+    };
+
+    let unresolvedRefCount = 0;
+    let internalUnresolvedRefCount = 0;
+    for (const [target, count] of refCounts) {
+      unresolvedRefCount += count;
+      if (isInternalRef(target)) internalUnresolvedRefCount += count;
+    }
+
+    const summary: StoreCoverageSummary = {
+      totalIndexedFiles: files.size,
+      byDomain: sortedCounts(byDomain),
+      failedFileCount,
+      totalNodes,
+      totalEdges,
+      totalObjectMembers,
+      unresolvedRefCount,
+      internalUnresolvedRefCount,
+      topUnresolvedRefs: [...refCounts]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 10)
+        .map(([targetName, count]) => ({ targetName, count })),
+      zeroArtifactFiles: zeroArtifactFiles.sort().slice(0, 20),
+    };
+    if (trackedFiles === undefined) return summary;
+
+    summary.trackedFileCount = trackedFiles.length;
+    const isSupported = this.supportedMatcher();
+    if (isSupported === undefined) return summary;
+
+    let supported = 0;
+    let covered = 0;
+    const unsupportedByExt = new Map<string, number>();
+    for (const path of trackedFiles) {
+      if (isSupported(path)) {
+        supported++;
+        if (files.has(path)) covered++;
+      } else {
+        const ext = extensionKey(path);
+        unsupportedByExt.set(ext, (unsupportedByExt.get(ext) ?? 0) + 1);
+      }
+    }
+    summary.supportedTrackedFileCount = supported;
+    summary.coveredSupportedFileCount = covered;
+    summary.supportedCoveragePct = supported > 0 ? Math.round((covered * 1000) / supported) / 10 : undefined;
+    summary.unsupportedSkippedCount = trackedFiles.length - supported;
+    summary.unindexedByExtension = sortedCounts(unsupportedByExt);
+    return summary;
+  }
+
+  /**
+   * Compare dirty worktree paths (e.g. from `git status --porcelain`) against the delta
+   * overlay: each indexable dirty file must be reflected with its current content.
+   */
+  diagnoseWorktreeSync(worktreeRoot: string, dirtyPaths: readonly string[]): WorktreeSyncDiagnostics {
+    const deltaByPath = new Map(this.getDeltaChanges().map((c) => [c.filePath, c]));
+    const baseHashStmt = this.baseDb.prepare("SELECT content_hash FROM files WHERE relative_path = ?");
+    const isSupported = this.supportedMatcher();
+    const driftFiles: string[] = [];
+    for (const raw of dirtyPaths) {
+      const path = toCanonicalPosixPath(raw);
+      const delta = deltaByPath.get(path);
+      const baseHash = baseHashStmt.get(path)?.["content_hash"] as string | undefined;
+      let buf: Buffer | undefined;
+      try {
+        const st = statSync(join(worktreeRoot, path));
+        if (st.isFile() && st.size <= MAX_SYNC_FILE_BYTES) buf = readFileSync(join(worktreeRoot, path));
+        else if (st.isFile()) continue;
+      } catch {
+        buf = undefined;
+      }
+      if (buf === undefined) {
+        const reflected = baseHash === undefined ? delta === undefined || delta.status === "deleted" : delta?.status === "deleted";
+        if (!reflected) driftFiles.push(path);
+        continue;
+      }
+      if (isBinaryBuffer(buf)) continue;
+      if (delta === undefined && baseHash === undefined && !(isSupported?.(path) ?? false)) continue;
+      const expected = delta !== undefined ? delta.contentHash : baseHash;
+      if (hashContent(buf) !== expected) driftFiles.push(path);
+    }
+    return {
+      dirtyCount: dirtyPaths.length,
+      state: driftFiles.length > 0 ? "drift-detected" : "in-sync",
+      driftFiles: driftFiles.slice(0, 20),
+    };
+  }
+
+  /**
+   * Matcher built from `supported_extensions` / `supported_filenames` recorded at index time;
+   * `excluded_filenames` (e.g. generated lockfiles) never count as supported.
+   */
+  private supportedMatcher(): ((path: string) => boolean) | undefined {
+    const meta = readStoreMeta(this.baseDb);
+    const extRaw = meta["supported_extensions"];
+    const namesRaw = meta["supported_filenames"];
+    if (extRaw === undefined && namesRaw === undefined) return undefined;
+    const strings = (raw: string | undefined): string[] => {
+      const parsed: unknown = raw === undefined ? [] : JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+    };
+    const exts = new Set(strings(extRaw).map((e) => e.toLowerCase()));
+    const names = new Set(strings(namesRaw));
+    const excluded = new Set(strings(meta["excluded_filenames"]));
+    return (path) => {
+      const base = path.slice(path.lastIndexOf("/") + 1);
+      return !excluded.has(base) && (names.has(base) || exts.has(extensionKey(path)));
     };
   }
 

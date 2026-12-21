@@ -2,6 +2,7 @@ export {
   extractNameTail,
   hashContent,
   hashPathKey,
+  isBinaryBuffer,
   splitIdentifierSegments,
   toCanonicalPosixPath,
 } from "./hash.js";
@@ -12,6 +13,8 @@ export {
   isUnsafeWalMountPath,
   openReadOnlyDb,
   openWritableDb,
+  readBaseStoreSha,
+  readStoreMeta,
   resolveCacheRoot,
   runImmediateTransaction,
 } from "./sqlite-compat.js";
@@ -33,9 +36,15 @@ export type {
   ReconcileReport,
 } from "./reconcile.js";
 
+export { listDirtyPaths, listGitTreeBlobs, listTrackedFiles, readGitBlobs } from "./git-files.js";
+export type { GitTreeBlob } from "./git-files.js";
+
 export { UnifiedReadView } from "./read-view.js";
 export type {
+  DeltaChangeRow,
+  StoreCoverageSummary,
   StoreStatusSummary,
+  WorktreeSyncDiagnostics,
   StoredEdgeRow,
   StoredNodeRow,
 } from "./read-view.js";

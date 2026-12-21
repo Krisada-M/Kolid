@@ -10,9 +10,13 @@ export interface ResolvedWorktreeStorePaths {
   worktreeRoot: string;
   cacheRoot: string;
   usedFallback: boolean;
+  /** Readable snapshot (exact merge-base, else nearest verified ancestor). */
   baseSha: string;
   baseDbPath: string;
   baseExists: boolean;
+  /** Exact merge-base snapshot that `kolid index` (re)builds; never a fallback. */
+  indexBaseSha: string;
+  indexBaseDbPath: string;
   isShallow: boolean;
   deltaDbPath: string;
   worktreeHash: string;
@@ -57,6 +61,8 @@ export async function resolveWorktreeStorePaths(
     baseSha: selected.sha,
     baseDbPath: selected.dbPath,
     baseExists: selected.exists,
+    indexBaseSha: selected.targetSha,
+    indexBaseDbPath: selected.targetDbPath,
     isShallow: selected.isShallow,
     deltaDbPath: join(cacheRoot, "worktrees", `wt-${worktreeHash}`, "delta.db"),
     worktreeHash,

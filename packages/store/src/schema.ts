@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS object_members (
 
 CREATE INDEX IF NOT EXISTS idx_object_members_file ON object_members(file_id);
 
+CREATE TABLE IF NOT EXISTS meta (
+  key            TEXT PRIMARY KEY,
+  value          TEXT NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS name_segment_vocab (
   segment        TEXT PRIMARY KEY,
   symbol_count   INTEGER NOT NULL DEFAULT 1

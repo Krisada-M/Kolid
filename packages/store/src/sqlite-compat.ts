@@ -111,6 +111,33 @@ export function openReadOnlyDb(dbPath: string): SqliteDatabase {
   return db;
 }
 
+/** Read the store `meta` key/value table; stores written before it existed yield `{}`. */
+export function readStoreMeta(db: SqliteDatabase): Record<string, string> {
+  const hasTable = db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+    .get();
+  if (hasTable === undefined) return {};
+  const out: Record<string, string> = {};
+  for (const row of db.prepare("SELECT key, value FROM meta").all()) {
+    out[String(row["key"])] = String(row["value"]);
+  }
+  return out;
+}
+
+/** `base_sha` recorded inside a Base Store, or `undefined` if absent or unreadable. */
+export function readBaseStoreSha(dbPath: string): string | undefined {
+  try {
+    const db = openReadOnlyDb(dbPath);
+    try {
+      return readStoreMeta(db)["base_sha"];
+    } finally {
+      db.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Execute a write transaction using BEGIN IMMEDIATE to prevent SQLITE_BUSY_SNAPSHOT.
  */

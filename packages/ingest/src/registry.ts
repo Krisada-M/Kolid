@@ -6,6 +6,10 @@ import type {
 
 export interface LazyProviderRegistration {
   readonly id: string;
+  /** Matcher metadata recorded in the Base Store so read paths can classify files without loading providers. */
+  readonly extensions?: readonly string[] | undefined;
+  readonly fileNames?: readonly string[] | undefined;
+  readonly excludedFileNames?: readonly string[] | undefined;
   canHandle(relativePath: string): boolean;
   load(): Promise<DomainProvider>;
 }
@@ -28,6 +32,9 @@ export class LazyDomainRegistry {
   registerEager(provider: DomainProvider): void {
     this.register({
       id: provider.id,
+      extensions: provider.extensions,
+      fileNames: provider.fileNames,
+      excludedFileNames: provider.excludedFileNames,
       canHandle: (p) => provider.canHandle(p),
       load: async () => provider,
     });
@@ -38,8 +45,28 @@ export class LazyDomainRegistry {
     return [...this.loaded.keys()];
   }
 
+  /** Union of registered extensions, exact file names, and excluded file names, sorted and de-duplicated. */
+  getMatcherMetadata(): { extensions: string[]; fileNames: string[]; excludedFileNames: string[] } {
+    const extensions = new Set<string>();
+    const fileNames = new Set<string>();
+    const excludedFileNames = new Set<string>();
+    for (const reg of this.registrations) {
+      for (const ext of reg.extensions ?? []) extensions.add(ext);
+      for (const name of reg.fileNames ?? []) fileNames.add(name);
+      for (const name of reg.excludedFileNames ?? []) excludedFileNames.add(name);
+    }
+    return {
+      extensions: [...extensions].sort(),
+      fileNames: [...fileNames].sort(),
+      excludedFileNames: [...excludedFileNames].sort(),
+    };
+  }
+
   async extractFile(ctx: DomainExtractContext): Promise<ExtractedFileResult | undefined> {
-    const match = this.registrations.find((r) => r.canHandle(ctx.relativePath));
+    const fileName = ctx.relativePath.slice(ctx.relativePath.lastIndexOf("/") + 1);
+    const match = this.registrations.find(
+      (r) => r.canHandle(ctx.relativePath) && !(r.excludedFileNames?.includes(fileName) ?? false),
+    );
     if (match === undefined) {
       return undefined;
     }

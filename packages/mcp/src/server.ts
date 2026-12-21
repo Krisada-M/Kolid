@@ -5,7 +5,12 @@ import {
   exploreSymbols,
   formatFileSkeleton,
 } from "@kolid/analyze";
-import { UnifiedReadView } from "@kolid/store";
+import {
+  listDirtyPaths,
+  listTrackedFiles,
+  UnifiedReadView,
+  type StoreCoverageSummary,
+} from "@kolid/store";
 
 export type KolidMcpToolName =
   | "kolid_explore"
@@ -81,6 +86,28 @@ function assertSafeRelativePath(worktreeRoot: string, userPath: string): string 
   return rel.replaceAll("\\", "/");
 }
 
+/**
+ * Two-line honest coverage summary shared by `kolid status --coverage` and the
+ * `kolid index` footer: supported-code coverage, then graph quality + non-code skipped.
+ */
+export function formatCoverageLines(c: StoreCoverageSummary): [string, string] {
+  const domains = Object.entries(c.byDomain).map(([id, n]) => `${id}:${n}`).join(" ") || "none";
+  const covered = c.coveredSupportedFileCount ?? c.totalIndexedFiles;
+  const pct = c.supportedCoveragePct === undefined ? "n/a" : `${c.supportedCoveragePct.toFixed(1)}%`;
+  const topExts = Object.entries(c.unindexedByExtension ?? {})
+    .slice(0, 3)
+    .map(([ext, n]) => `${ext}:${n}`)
+    .join(" ");
+  const skipped =
+    c.unsupportedSkippedCount === undefined
+      ? "n/a"
+      : `${c.unsupportedSkippedCount} non-code${topExts ? ` (${topExts})` : ""}`;
+  return [
+    `supported: ${covered}/${c.supportedTrackedFileCount ?? "?"} (${pct}) · ${domains} · ${c.failedFileCount} failed`,
+    `graph: ${c.totalNodes} nodes · ${c.totalEdges} edges · ${c.unresolvedRefCount} unresolved (${c.internalUnresolvedRefCount} internal) | skipped: ${skipped}`,
+  ];
+}
+
 export function invokeKolidMcpTool(
   ctx: McpServerContext,
   toolName: KolidMcpToolName,
@@ -133,9 +160,10 @@ export function invokeKolidMcpTool(
       }
 
       case "kolid_diff": {
-        const tombstones = [...view.getTombstones()];
+        const changes = view.getDeltaChanges();
+        const changedFiles = changes.map((c) => c.filePath);
         const impactedTargets: Array<{ filePath: string; risk: string; hopCount: number }> = [];
-        for (const filePath of tombstones.slice(0, 20)) {
+        for (const filePath of changedFiles.slice(0, 20)) {
           const nodes = view.getNodesInFile(filePath);
           for (const n of nodes.slice(0, 5)) {
             const imp = computeReverseImpact(view, n.symbolUri, { maxDepth: 2, maxNodes: 20 });
@@ -146,16 +174,18 @@ export function invokeKolidMcpTool(
             });
           }
         }
-        const truncated = tombstones.length > 20;
+        const truncated = changedFiles.length > 20;
         const text = [
-          `Changed files in delta overlay: ${tombstones.length} (truncated=${String(truncated)})`,
+          `Changed files in delta overlay: ${changedFiles.length} (truncated=${String(truncated)})`,
+          ...changes.slice(0, 20).map((c) => `  ${c.status.padEnd(8)} ${c.filePath}`),
           ...impactedTargets.map((t) => `  - ${t.filePath}: risk=${t.risk}, upstream=${t.hopCount}`),
         ].join("\n") + "\n";
 
         return {
           text,
           structuredContent: {
-            changedFiles: tombstones,
+            changedFiles,
+            changes: changes.map(({ filePath, status }) => ({ filePath, status })),
             impactedTargets,
             truncated,
             partial: truncated,
@@ -187,9 +217,33 @@ export function invokeKolidMcpTool(
           `Failed parses: ${status.failedFiles.length}`,
           ...status.failedFiles.map((f) => `  - FAILED ${f.filePath}: ${f.error ?? "unknown error"}`),
         ];
+        if (args["coverage"] !== true) {
+          return {
+            text: lines.join("\n") + "\n",
+            structuredContent: status as unknown as Record<string, unknown>,
+          };
+        }
+
+        const coverage = view.getCoverageSummary(listTrackedFiles(ctx.worktreeRoot));
+        const dirty = listDirtyPaths(ctx.worktreeRoot);
+        const worktreeSync = dirty === undefined ? undefined : view.diagnoseWorktreeSync(ctx.worktreeRoot, dirty);
+        lines.push("Coverage:", ...formatCoverageLines(coverage).map((l) => `  ${l}`));
+        if (coverage.zeroArtifactFiles.length > 0) {
+          lines.push(`  zero-artifact: ${coverage.zeroArtifactFiles.join(", ")}`);
+        }
+        if (coverage.topUnresolvedRefs.length > 0) {
+          lines.push(`  top unresolved: ${coverage.topUnresolvedRefs.map((r) => `${r.targetName}×${r.count}`).join(", ")}`);
+        }
+        lines.push(
+          worktreeSync === undefined
+            ? "  worktree: unknown (not a git repository)"
+            : `  worktree: ${worktreeSync.state} (dirty=${worktreeSync.dirtyCount}${
+                worktreeSync.driftFiles.length > 0 ? `; drift: ${worktreeSync.driftFiles.join(", ")}` : ""
+              })`,
+        );
         return {
           text: lines.join("\n") + "\n",
-          structuredContent: status as unknown as Record<string, unknown>,
+          structuredContent: { ...status, coverage, worktreeSync },
         };
       }
     }

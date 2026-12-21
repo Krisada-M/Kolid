@@ -8,12 +8,14 @@ import type {
   ObjectMemberInput,
 } from "@kolid/kernel/graph-types";
 
-const IGNORED_LOCKFILES = new Set([
+/** Generated lockfiles: skipped by the provider and reported as non-code by coverage. */
+export const EXCLUDED_LOCKFILES = [
   "package-lock.json",
   "npm-shrinkwrap.json",
   "composer.lock",
   "yarn.lock",
-]);
+] as const;
+const IGNORED_LOCKFILES = new Set<string>(EXCLUDED_LOCKFILES);
 
 function flattenMembers(
   value: unknown,
@@ -40,6 +42,7 @@ function flattenMembers(
 export class JsonDomainProvider implements DomainProvider {
   readonly id = "json";
   readonly extensions = [".json"] as const;
+  readonly excludedFileNames = EXCLUDED_LOCKFILES;
   readonly maxFileBytes = 512 * 1024; // 512 KB cap per SPEC
 
   canHandle(relativePath: string): boolean {

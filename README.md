@@ -38,7 +38,10 @@ cd /path/to/your-project
 kolid init
 
 # สร้าง Base Store (รองรับ TS/JS, Rust, SQL, JSON, Go; อัตโนมัติย้ายออกจาก WSL2 /mnt/* ไป $XDG_CACHE_HOME)
+# base-<sha>.db อ่านจาก commit ที่ merge-base เท่านั้น; ไฟล์ที่แก้ค้าง/untracked ไปอยู่ใน Delta Overlay
 kolid index
+# HUD บน TTY: KOLID_ACCENT=gold|cyan|emerald|violet|crimson|mono; NO_COLOR=1 หรือจอแคบ < 72 คอลัมน์ = ASCII 1 บรรทัด
+# ไม่มี output บน stderr เมื่อ non-TTY, CI=true, TERM=dumb, --no-progress หรือ --quiet
 ```
 
 ดูตัวอย่างการตั้งค่าได้ที่ `kolid.example.json` (schema: `kolid.schema.json`)
@@ -47,6 +50,8 @@ kolid index
 ```bash
 # ดูสถานะ Base Store / Delta Overlay / tombstones / ไฟล์ที่ parse ไม่ผ่าน
 kolid status
+# + coverage ของโค้ดที่รองรับ (แยกไฟล์ non-code ออก), คุณภาพกราฟ และ worktree sync (in-sync | drift-detected)
+kolid status --coverage [--json]
 
 # ดูผลกระทบย้อนกลับ (upstream blast radius) พร้อม provenance, confidence และ risk (LOW/MEDIUM/HIGH/UNKNOWN)
 kolid impact <symbol-or-path>
