@@ -31,18 +31,20 @@ function isBlockingLevel(
 
 /**
  * Index all findings in one or more SARIF logs by composite key:
- * `toolName :: ruleId :: kolid/v1 fingerprint`
+ * `toolName :: ruleId :: kolid/v1 fingerprint`. Identical findings share a key, so each key
+ * holds every occurrence; runs that report the same key overlap rather than add up.
  */
 export function indexSarifLogs(
   logs: readonly SarifLog[],
   sourceResolver?: (relativeUri: string) => string | undefined,
-): Map<string, IndexedFinding> {
-  const index = new Map<string, IndexedFinding>();
+): Map<string, IndexedFinding[]> {
+  const index = new Map<string, IndexedFinding[]>();
 
   for (const log of logs) {
     for (const run of log.runs) {
       const toolName = run.tool.driver.name.trim() || "unknown-tool";
       const results = run.results ?? [];
+      const inRun = new Map<string, IndexedFinding[]>();
       for (const result of results) {
         const ruleId = result.ruleId ?? "unknown-rule";
         const level: SarifLevel = result.level ?? "warning";
@@ -50,17 +52,12 @@ export function indexSarifLogs(
         const fingerprint = ensureResultFingerprint(toolName, result, sourceResolver);
         const compositeKey = `${toolName}::${ruleId}::${fingerprint}`;
 
-        if (!index.has(compositeKey)) {
-          index.set(compositeKey, {
-            compositeKey,
-            toolName,
-            ruleId,
-            level,
-            uri,
-            fingerprint,
-            result,
-          });
-        }
+        const occurrences = inRun.get(compositeKey) ?? [];
+        occurrences.push({ compositeKey, toolName, ruleId, level, uri, fingerprint, result });
+        inRun.set(compositeKey, occurrences);
+      }
+      for (const [key, occurrences] of inRun) {
+        if (occurrences.length > (index.get(key)?.length ?? 0)) index.set(key, occurrences);
       }
     }
   }
@@ -69,7 +66,8 @@ export function indexSarifLogs(
 }
 
 /**
- * Evaluate current SARIF logs against the stored baseline using One-Way Ratchet semantics:
+ * Evaluate current SARIF logs against the stored baseline using One-Way Ratchet semantics,
+ * comparing how often each finding occurs:
  * - `new`: present now, absent in baseline -> blocks if level >= failOnSeverity
  * - `unchanged`: present in both -> allowed (legacy debt does not block today's work)
  * - `absent`: present in baseline, gone now -> automatically shrunk out of nextBaseline
@@ -84,17 +82,17 @@ export function evaluateRatchet(
   const baselineMap =
     baselineLog !== undefined
       ? indexSarifLogs([baselineLog], options.sourceResolver)
-      : new Map<string, IndexedFinding>();
+      : new Map<string, IndexedFinding[]>();
 
   const newFindings: IndexedFinding[] = [];
   const blockingFindings: IndexedFinding[] = [];
   const unchangedFindings: IndexedFinding[] = [];
   const absentFindings: IndexedFinding[] = [];
 
-  for (const [key, finding] of currentMap) {
-    if (baselineMap.has(key)) {
-      unchangedFindings.push(finding);
-    } else {
+  for (const [key, findings] of currentMap) {
+    const known = baselineMap.get(key)?.length ?? 0;
+    unchangedFindings.push(...findings.slice(0, known));
+    for (const finding of findings.slice(known)) {
       newFindings.push(finding);
       if (isBlockingLevel(finding.level, threshold)) {
         blockingFindings.push(finding);
@@ -102,10 +100,8 @@ export function evaluateRatchet(
     }
   }
 
-  for (const [key, baselineFinding] of baselineMap) {
-    if (!currentMap.has(key)) {
-      absentFindings.push(baselineFinding);
-    }
+  for (const [key, baselineFindings] of baselineMap) {
+    absentFindings.push(...baselineFindings.slice(currentMap.get(key)?.length ?? 0));
   }
 
   // One-Way Ratchet: next baseline only keeps findings that are still unchanged

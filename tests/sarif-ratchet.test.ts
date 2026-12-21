@@ -172,6 +172,26 @@ describe("SARIF 2.1.0 One-Way Ratchet (Ticket #2)", () => {
     assert.deepEqual(kept, ["eslint", "semgrep"]);
   });
 
+  it("compares counts of identical findings in one file", () => {
+    const same = { ruleId: "rule-a", uri: "src/a.ts", snippet: "foo(x as any);" };
+    const log = (count: number) =>
+      makeSampleLog(Array.from({ length: count }, (_, i) => ({ ...same, startLine: i + 1 })));
+    const baseline = (count: number) => buildCanonicalSarifLog(evaluateRatchet([log(count)], undefined).newFindings);
+
+    const added = evaluateRatchet([log(2)], baseline(1));
+    assert.equal(added.blockingFindings.length, 1);
+    assert.equal(added.unchangedFindings.length, 1);
+
+    const fixed = evaluateRatchet([log(1)], baseline(2));
+    assert.equal(fixed.absentFindings.length, 1);
+    assert.equal(fixed.nextBaseline.runs[0]?.results?.length, 1);
+
+    // The same report supplied twice is not twice the findings.
+    const repeated = evaluateRatchet([log(2), log(2)], baseline(2));
+    assert.equal(repeated.newFindings.length, 0);
+    assert.equal(repeated.unchangedFindings.length, 2);
+  });
+
   it("enforces language-agnostic invariant in packages/sarif/src", async () => {
     const filesToCheck = ["types.ts", "fingerprint.ts", "serialize.ts", "ratchet.ts", "index.ts"];
     const forbidden = /\b(typescript|rust|sql)\b/i;

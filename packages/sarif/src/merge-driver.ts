@@ -33,10 +33,10 @@ function selectCanonicalRecord(
 }
 
 /**
- * Pure 3-Way Set-Intersection Merge Driver (O ∩ A ∩ B) for `.kolid/baseline.sarif`.
- * - Legacy finding in O, A, and B -> KEEP (with latest location)
- * - Legacy finding in O removed by either A or B -> DROP (One-Way Ratchet)
- * - New finding NOT in O -> BLOCK (Exit 1, triggers Git conflict for human review)
+ * Pure 3-Way Multiset-Intersection Merge Driver (O ∩ A ∩ B) for `.kolid/baseline.sarif`.
+ * - Legacy finding in O, A, and B -> KEEP the lowest of the three counts (with latest location)
+ * - Occurrences removed by either A or B -> DROP (One-Way Ratchet)
+ * - More occurrences in A or B than in O -> BLOCK (Exit 1, triggers Git conflict for human review)
  */
 export async function runSarifBaselineMergeDriver(
   basePath: string,
@@ -93,21 +93,23 @@ export async function runSarifBaselineMergeDriver(
   let ratchetedRemovedCount = 0;
 
   for (const key of allKeys) {
-    const inO = O.has(key);
-    const inA = A.has(key);
-    const inB = B.has(key);
+    const o = O.get(key) ?? [];
+    const a = A.get(key) ?? [];
+    const b = B.get(key) ?? [];
+    const oursAdds = a.length > o.length;
+    const theirsAdds = b.length > o.length;
 
-    if (inO) {
-      if (inA && inB) {
-        mergedFindings.push(selectCanonicalRecord(O.get(key)!, A.get(key)!, B.get(key)!));
-      } else {
-        ratchetedRemovedCount++;
-      }
+    if (oursAdds || theirsAdds) {
+      const side = oursAdds && theirsAdds ? "both" : oursAdds ? "ours" : "theirs";
+      unauthorizedAdditions.push({ key, side });
       continue;
     }
 
-    const side: "ours" | "theirs" | "both" = inA && inB ? "both" : inA ? "ours" : "theirs";
-    unauthorizedAdditions.push({ key, side });
+    const kept = Math.min(o.length, a.length, b.length);
+    for (let i = 0; i < kept; i++) {
+      mergedFindings.push(selectCanonicalRecord(o[i]!, a[i]!, b[i]!));
+    }
+    ratchetedRemovedCount += o.length - kept;
   }
 
   if (unauthorizedAdditions.length > 0) {

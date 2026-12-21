@@ -110,7 +110,12 @@ export function buildCanonicalSarifLog(findings: readonly IndexedFinding[]): Sar
       if (byRule !== 0) return byRule;
       const byUri = compareLex(a.uri, b.uri);
       if (byUri !== 0) return byUri;
-      return compareLex(a.fingerprint, b.fingerprint);
+      const byFingerprint = compareLex(a.fingerprint, b.fingerprint);
+      if (byFingerprint !== 0) return byFingerprint;
+      // Identical findings: order by position so tool output order never changes the file.
+      const left = a.result.locations?.[0]?.physicalLocation?.region;
+      const right = b.result.locations?.[0]?.physicalLocation?.region;
+      return (left?.startLine ?? 0) - (right?.startLine ?? 0) || (left?.startColumn ?? 0) - (right?.startColumn ?? 0);
     });
 
     runs.push({

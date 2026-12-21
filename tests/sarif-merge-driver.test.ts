@@ -68,6 +68,29 @@ describe("Pure Custom Git Merge Driver for .kolid/baseline.sarif", () => {
     }
   });
 
+  it("keeps the lower count of identical findings and blocks a higher one", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-merge-count-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const same = { ruleId: "r1", uri: "src/a.ts", snippet: "const a = 1;" };
+    const paths = { O: join(dir, "O.sarif"), A: join(dir, "A.sarif"), B: join(dir, "B.sarif") };
+    const write = async (o: number, a: number, b: number) => {
+      for (const [name, count] of [["O", o], ["A", a], ["B", b]] as const) {
+        await writeFile(paths[name], seedSarif(Array.from({ length: count }, () => same)), "utf8");
+      }
+    };
+
+    await write(3, 2, 3);
+    const merged = await runSarifBaselineMergeDriver(paths.O, paths.A, paths.B);
+    assert.equal(merged.exitCode, 0);
+    assert.equal(merged.ratchetedRemovedCount, 1);
+    assert.equal(parseSarifLog(await readFile(paths.A, "utf8")).runs[0]?.results?.length, 2);
+
+    await write(1, 2, 1);
+    const raised = await runSarifBaselineMergeDriver(paths.O, paths.A, paths.B);
+    assert.equal(raised.exitCode, 1);
+    assert.equal(raised.unauthorizedAdditions.length, 1);
+  });
+
   it("blocks with exit 1 when either branch adds an unauthorized new baseline entry", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kolid-merge-block-"));
     try {
