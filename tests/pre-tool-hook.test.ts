@@ -227,6 +227,44 @@ describe("kolid hook pre-tool", () => {
     }
   });
 
+  it("resolves targets from `git -C` and `env -C`, and fails closed on a dynamic directory", (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "kolid-hook-chdir-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(path.join(root, ".git"));
+    const run = (command: string) => runPreToolHook({ tool_name: "Bash", tool_input: { command }, cwd: root }, root);
+
+    for (const command of [
+      "git -C .github rm workflows/x.yml",
+      "git -C .github -C workflows rm x.yml",
+      "git -c core.pager=cat --no-pager -C .github mv workflows/x.yml /tmp/x",
+      "git --git-dir .git --work-tree . rm .github/workflows/x.yml",
+      "git -C .github checkout -- workflows/x.yml",
+      "cd .github && git -C workflows restore x.yml",
+      "env -C .github rm workflows/x.yml",
+      "env --chdir=.github rm workflows/x.yml",
+      "env --chdir .github bash -c 'rm workflows/x.yml'",
+      "env -iC.github rm workflows/x.yml",
+      'git -C "$DIR" rm notes.txt',
+      'env -C "$DIR" touch notes.txt',
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 2, `Expected block: ${command} (${res.stderr})`);
+    }
+
+    for (const command of [
+      "git -C src rm .github/workflows/x.yml",
+      "env -C src rm .github/workflows/x.yml",
+      'git -C "$DIR" status',
+      'git -C "$DIR" rm /tmp/scratch/a',
+      // Redirections belong to this shell, not to the directory the command changes into.
+      "git -C .github log > notes.txt",
+      'env -C "$DIR" ls > out.txt',
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 0, `Expected allow: ${command} (${res.stderr})`);
+    }
+  });
+
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
     const cwd = mkdtempSync(path.join(tmpdir(), "kolid-hook-config-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));

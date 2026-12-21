@@ -136,7 +136,9 @@ function commandBasename(cmd: string): string {
   return path.posix.basename(toPosix(cmd));
 }
 
-function stripWrapperCommands(argv: readonly string[]): readonly string[] {
+/** The command a chain of wrappers runs, and the directories they change into first. */
+function stripWrapperCommands(argv: readonly string[]): { argv: readonly string[]; chdirs: string[] } {
+  const chdirs: string[] = [];
   let idx = 0;
   while (idx < argv.length) {
     const token = argv[idx]!;
@@ -156,10 +158,25 @@ function stripWrapperCommands(argv: readonly string[]): readonly string[] {
         break;
       }
       if (arg.startsWith("-")) {
-        // Consume option value for common wrapper flags like sudo -u user, env -C dir, nice -n 10
+        // `env -C DIR` / `sudo -D DIR`, attached (`-iC.github`), separate, or `--chdir[=]DIR`.
+        const chdirFlag = name === "env" ? /^-[i0v]*C(.*)$/ : name === "sudo" ? /^-[A-Za-z]*D(.*)$/ : undefined;
+        const attached = chdirFlag?.exec(arg)?.[1] ??
+          (chdirFlag !== undefined && arg.startsWith("--chdir=") ? arg.slice("--chdir=".length) : undefined);
+        if (attached !== undefined && attached !== "") {
+          chdirs.push(attached);
+          idx++;
+          continue;
+        }
+        if (attached === "" || (chdirFlag !== undefined && arg === "--chdir")) {
+          const dir = argv[idx + 1];
+          if (dir !== undefined) chdirs.push(dir);
+          idx += 2;
+          continue;
+        }
+        // Consume option value for common wrapper flags like sudo -u user, env -u VAR, nice -n 10
         if (
           (name === "sudo" && (arg === "-u" || arg === "-g" || arg === "-C" || arg === "-h")) ||
-          (name === "env" && (arg === "-u" || arg === "-C" || arg === "-S")) ||
+          (name === "env" && (arg === "-u" || arg === "-S")) ||
           (name === "nice" && arg === "-n")
         ) {
           idx += 2;
@@ -175,7 +192,28 @@ function stripWrapperCommands(argv: readonly string[]): readonly string[] {
       break;
     }
   }
-  return argv.slice(idx);
+  return { argv: argv.slice(idx), chdirs };
+}
+
+/** Git global options that take their value as the next word. */
+const GIT_VALUE_OPTIONS = new Set([
+  "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source",
+]);
+
+/** Splits off the options before the subcommand; `-C` repeats, each relative to the one before. */
+function parseGitGlobals(args: readonly string[]): { args: readonly string[]; chdirs: string[]; workTree?: string } {
+  const chdirs: string[] = [];
+  let workTree: string | undefined;
+  let idx = 0;
+  while (idx < args.length && args[idx]!.startsWith("-")) {
+    const arg = args[idx]!;
+    const value = GIT_VALUE_OPTIONS.has(arg) ? args[idx + 1] : undefined;
+    if (arg === "-C" && value !== undefined) chdirs.push(value);
+    if (arg === "--work-tree") workTree = value;
+    else if (arg.startsWith("--work-tree=")) workTree = arg.slice("--work-tree=".length);
+    idx += value === undefined ? 1 : 2;
+  }
+  return { args: args.slice(idx), chdirs, ...(workTree === undefined ? {} : { workTree }) };
 }
 
 function positionalArgs(args: readonly string[], flagsWithValue: ReadonlySet<string> = new Set()): string[] {
@@ -281,22 +319,31 @@ function expandHome(word: string): string {
   return word === "~" || word.startsWith("~/") ? toPosix(os.homedir()) + word.slice(1) : word;
 }
 
-/** The directory a `cd`/`pushd`/`popd` moves to, or `undefined` when only the running shell knows it. */
+/** `word` as a directory name, or `undefined` when only the running shell knows what it expands to. */
+function literalDir(word: string): string | undefined {
+  const dir = expandHome(word);
+  return /[$`*?[{]/.test(dir) || dir.startsWith("~") ? undefined : dir;
+}
+
+/** The directory a `cd`/`pushd`/`popd` moves to, or `undefined` when it cannot be known. */
 function literalCdTarget(cmd: string, args: readonly string[]): string | undefined {
   if (cmd === "popd") return undefined;
   const [first] = positionalArgs(args);
   if (first === undefined) return cmd === "cd" ? toPosix(os.homedir()) : undefined;
   if (first === "-" || (cmd === "pushd" && first.startsWith("+"))) return undefined;
-  const target = expandHome(first);
-  return /[$`*?[{]/.test(target) || target.startsWith("~") ? undefined : target;
+  return literalDir(first);
+}
+
+/** Where a process started in `from` is after changing into `target`. */
+function moveTo(from: ShellCwd, target: string | undefined): ShellCwd {
+  if (target === undefined) return { dirs: from.dirs, dynamic: true };
+  if (target.startsWith("/")) return { dirs: [path.posix.normalize(target)], dynamic: false };
+  return { dirs: from.dirs.map((dir) => path.posix.join(dir, target)), dynamic: from.dynamic };
 }
 
 function changeDirectory(state: CwdState, operator: string | undefined, target: string | undefined): void {
   const before = state.now;
-  let after: ShellCwd;
-  if (target === undefined) after = { dirs: before.dirs, dynamic: true };
-  else if (target.startsWith("/")) after = { dirs: [path.posix.normalize(target)], dynamic: false };
-  else after = { dirs: before.dirs.map((dir) => path.posix.join(dir, target)), dynamic: before.dynamic };
+  const after = moveTo(before, target);
   state.failed = unionCwd(state.failed, before);
   // After `||`, `|` or `&` the `cd` may not run in this shell at all.
   const certain = operator === undefined || operator === "&&" || operator === ";" || operator === "\n";
@@ -341,29 +388,44 @@ function collectSegmentTargets(segment: ShellSegment, depth: number, state: CwdS
   const out: string[] = [];
   // Always include write redirections (>, >>, >|, &>, 2>, etc.)
   for (const redir of segment.redirections) {
-    if (redir.isWrite && redir.target) {
+    if (redir.isWrite && redir.target !== "") {
       out.push(redir.target);
     }
   }
 
-  const effectiveArgv = stripWrapperCommands(segment.argv);
-  const cmd = commandBasename(effectiveArgv[0] ?? "");
-  const args = effectiveArgv.slice(1);
+  // The shell applies redirections in its own directory, before any wrapper or command changes it.
+  targets.push(...out.map((raw) => resolveTarget(raw, cwd)));
+
+  const stripped = stripWrapperCommands(segment.argv);
+  const cmd = commandBasename(stripped.argv[0] ?? "");
+  let args: readonly string[] = stripped.argv.slice(1);
 
   if (cmd === "cd" || cmd === "pushd" || cmd === "popd") {
-    targets.push(...out.map((raw) => resolveTarget(raw, cwd)));
     changeDirectory(state, segment.operator, literalCdTarget(cmd, args));
     return;
   }
 
+  let chdirs = stripped.chdirs;
+  let workTree: string | undefined;
+  if (cmd === "git") {
+    const git = parseGitGlobals(args);
+    args = git.args;
+    chdirs = [...chdirs, ...git.chdirs];
+    workTree = git.workTree;
+  }
+  let inner = chdirs.reduce((at, dir) => moveTo(at, literalDir(dir)), cwd);
+  // Pathspecs are relative to the work tree when the command runs outside it.
+  if (workTree !== undefined) inner = unionCwd(inner, moveTo(inner, literalDir(workTree)));
+
   // Unwrap nested shells (sh -c, bash -c, ...)
   if (SHELL_INTERPRETERS.has(cmd) && depth < MAX_SHELL_UNWRAP_DEPTH) {
     const nested = extractShellScriptArg(args);
-    if (nested) collectScriptTargets(nested, { ...state }, depth + 1, targets);
-  } else {
-    collectMutatorTargets(cmd, args, cwd.dirs, out);
+    if (nested) collectScriptTargets(nested, { now: inner, failed: inner }, depth + 1, targets);
+    return;
   }
-  targets.push(...out.filter((raw) => raw !== "").map((raw) => resolveTarget(raw, cwd)));
+  const written: string[] = [];
+  collectMutatorTargets(cmd, args, inner.dirs, written);
+  targets.push(...written.filter((raw) => raw !== "").map((raw) => resolveTarget(raw, inner)));
 }
 
 /** Appends the words `cmd` writes to, as written. */
