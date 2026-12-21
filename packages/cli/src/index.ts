@@ -25,6 +25,20 @@ export async function runCli(
   const pluginFlag = rest.indexOf("--allow-plugins");
   const allowPlugins = pluginFlag >= 0 && (delimiter < 0 || pluginFlag < delimiter);
 
+  try {
+    return await runCommand(command, rest, cwd, delimiter, allowPlugins);
+  } catch (error) {
+    return reportConfigError(command ?? "", error);
+  }
+}
+
+async function runCommand(
+  command: string | undefined,
+  rest: readonly string[],
+  cwd: string,
+  delimiter: number,
+  allowPlugins: boolean,
+): Promise<number> {
   switch (command) {
     case "init": {
       const { runInitCommand } = await import("./commands/init.js");
@@ -112,20 +126,15 @@ export async function runCli(
         else if (arg === "--update-baseline") updateBaseline = true;
         else if (arg === "--allow-plugins") allowCheckerPlugins = true;
       }
-      let out: RunCheckOutcome;
-      try {
-        out = await runCheckCommand({
-          cwd,
-          baselinePath: baselinePath ?? ".kolid/baseline.sarif",
-          failOnSeverity: severity === "error" || severity === "warning" ? severity : undefined,
-          ratchet,
-          updateBaseline,
-          allowPlugins: allowCheckerPlugins,
-          inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
-        });
-      } catch (error) {
-        return reportConfigError("check", error);
-      }
+      const out: RunCheckOutcome = await runCheckCommand({
+        cwd,
+        baselinePath: baselinePath ?? ".kolid/baseline.sarif",
+        failOnSeverity: severity === "error" || severity === "warning" ? severity : undefined,
+        ratchet,
+        updateBaseline,
+        allowPlugins: allowCheckerPlugins,
+        inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
+      });
       if (out.stdout.length > 0) process.stdout.write(out.stdout);
       if (out.stderr.length > 0) process.stderr.write(out.stderr);
       return out.exitCode;

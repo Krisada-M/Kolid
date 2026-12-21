@@ -23,10 +23,10 @@
       "additionalProperties": false,
       "properties": {
         "ts": { "type": "boolean", "default": true },
-        "rust": { "type": "boolean", "default": false },
-        "sql": { "type": "boolean", "default": false },
+        "rust": { "type": "boolean", "default": true },
+        "sql": { "type": "boolean", "default": true },
         "json": { "type": "boolean", "default": true },
-        "go": { "type": "boolean" }
+        "go": { "type": "boolean", "default": true }
       }
     },
     "protectedPaths": {
@@ -59,7 +59,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "preToolBudgetMs": { "type": "integer", "minimum": 10, "maximum": 100, "default": 40 },
+        "preToolBudgetMs": { "type": "integer", "minimum": 10, "maximum": 100, "deprecated": true, "description": "Ignored: the pre-tool hook has no runtime budget to enforce." },
         "postToolBudgetMs": { "type": "integer", "minimum": 50, "maximum": 1000, "deprecated": true, "description": "Ignored: the post-tool hook does nothing." },
         "stopMaxRetries": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 }
       }

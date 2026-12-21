@@ -43,7 +43,11 @@ export class JsonDomainProvider implements DomainProvider {
   readonly id = "json";
   readonly extensions = [".json"] as const;
   readonly excludedFileNames = EXCLUDED_LOCKFILES;
-  readonly maxFileBytes = 512 * 1024; // 512 KB cap per SPEC
+  readonly maxFileBytes: number;
+
+  constructor(maxFileBytes = 512 * 1024) {
+    this.maxFileBytes = maxFileBytes;
+  }
 
   canHandle(relativePath: string): boolean {
     if (!relativePath.endsWith(".json")) return false;

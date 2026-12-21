@@ -42,7 +42,6 @@
     ]
   },
   "hooks": {
-    "preToolBudgetMs": 40,
     "stopMaxRetries": 2
   }
 }

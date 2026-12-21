@@ -64,6 +64,7 @@ export interface KolidConfig {
     tools?: KolidSarifTool[];
   };
   hooks?: {
+    /** @deprecated Accepted and ignored: the pre-tool hook has no runtime budget to enforce. */
     preToolBudgetMs?: number;
     /** @deprecated Accepted and ignored: the post-tool hook does nothing. */
     postToolBudgetMs?: number;
@@ -449,9 +450,10 @@ export function buildDefaultKolidConfig(): KolidConfig {
     },
     domains: {
       ts: true,
-      rust: false,
-      sql: false,
+      rust: true,
+      sql: true,
       json: true,
+      go: true,
     },
     protectedPaths: [
       ".env",
@@ -466,7 +468,6 @@ export function buildDefaultKolidConfig(): KolidConfig {
       tools: [],
     },
     hooks: {
-      preToolBudgetMs: 40,
       stopMaxRetries: 2,
     },
   };

@@ -14,10 +14,10 @@ import {
 } from "@kolid/store";
 import { formatCoverageLines } from "@kolid/mcp";
 import { resolveSafeRepoModulePath } from "@kolid/kernel";
-import { LazyDomainRegistry, registerDomainPlugins } from "@kolid/ingest";
+import { LazyDomainRegistry, registerDomainPlugins, type LazyProviderRegistration } from "@kolid/ingest";
 // Plain constant (no parser/WASM): coverage metadata must name excluded files without loading the provider.
 import { EXCLUDED_LOCKFILES } from "@kolid/pack-json";
-import { readKolidConfig, type KolidPluginConfig } from "@kolid/harness";
+import { readKolidConfig, type KolidConfig, type KolidPluginConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { createIndexProgressRenderer } from "./progress.js";
 
@@ -30,13 +30,21 @@ export async function createDefaultDomainRegistry(
   options?: { cwd?: string | undefined; allowPlugins?: boolean | undefined },
 ): Promise<LazyDomainRegistry> {
   const cwd = options?.cwd ?? process.cwd();
-  return createDomainRegistry(cwd, readTrustedDomainPlugins(cwd, options?.allowPlugins));
+  return createDomainRegistry(cwd, readTrustedDomainPlugins(cwd, options?.allowPlugins), readKolidConfig(cwd));
 }
 
-async function createDomainRegistry(cwd: string, plugins: readonly KolidPluginConfig[]): Promise<LazyDomainRegistry> {
+async function createDomainRegistry(
+  cwd: string,
+  plugins: readonly KolidPluginConfig[],
+  config: KolidConfig | undefined,
+): Promise<LazyDomainRegistry> {
   const registry = new LazyDomainRegistry();
+  /** `domains.<id>: false` turns a built-in pack off; absent means on. */
+  const register = (registration: LazyProviderRegistration & { id: keyof KolidConfig["domains"] }): void => {
+    if (config?.domains[registration.id] !== false) registry.register(registration);
+  };
 
-  registry.register({
+  register({
     id: "ts",
     extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"],
     canHandle: (p) => /\.(ts|tsx|mts|cts|js|jsx)$/.test(p),
@@ -46,7 +54,7 @@ async function createDomainRegistry(cwd: string, plugins: readonly KolidPluginCo
     },
   });
 
-  registry.register({
+  register({
     id: "sql",
     extensions: [".sql"],
     canHandle: (p) => p.toLowerCase().endsWith(".sql"),
@@ -56,18 +64,18 @@ async function createDomainRegistry(cwd: string, plugins: readonly KolidPluginCo
     },
   });
 
-  registry.register({
+  register({
     id: "json",
     extensions: [".json"],
     excludedFileNames: EXCLUDED_LOCKFILES,
     canHandle: (p) => p.endsWith(".json"),
     load: async () => {
       const { JsonDomainProvider } = await import("@kolid/pack-json");
-      return new JsonDomainProvider();
+      return new JsonDomainProvider(config?.cache?.maxJsonBytes);
     },
   });
 
-  registry.register({
+  register({
     id: "rust",
     extensions: [".rs"],
     fileNames: ["Cargo.toml"],
@@ -78,7 +86,7 @@ async function createDomainRegistry(cwd: string, plugins: readonly KolidPluginCo
     },
   });
 
-  registry.register({
+  register({
     id: "go",
     extensions: [".go"],
     fileNames: ["go.mod"],
@@ -105,7 +113,7 @@ export async function resolveGraphContext(
   const paths = await resolveWorktreeStorePaths(cwd);
   const { worktreeRoot } = paths;
   const plugins = options === undefined ? [] : readTrustedDomainPlugins(worktreeRoot, options.allowPlugins);
-  const openRegistry = () => createDomainRegistry(worktreeRoot, plugins);
+  const openRegistry = () => createDomainRegistry(worktreeRoot, plugins, paths.config);
   if (!plugins.length) return { paths, usesPlugins: false, openRegistry };
 
   const entries = await Promise.all(plugins.map(async ({ id, module }) => {
@@ -115,7 +123,7 @@ export async function resolveGraphContext(
   }));
   const namespace = createHash("sha256").update(JSON.stringify([worktreeRoot, entries])).digest("hex");
   const cacheRoot = join(paths.cacheRoot, "domains", namespace);
-  const base = await selectNearestBaseSnapshot({ worktreeRoot, cacheRoot });
+  const base = await selectNearestBaseSnapshot({ worktreeRoot, cacheRoot, defaultBaseRef: paths.config?.baseRef });
   return {
     paths: {
       ...paths,
@@ -151,6 +159,7 @@ export async function runIndexCommand(
   });
 
   const matchers = registry.getMatcherMetadata();
+  const { maxFileBytes, maxBaseSnapshots } = paths.config?.cache ?? {};
   const extractFile: ExtractFileFn = (ctx) => registry.extractFile(ctx);
   const resolveModule: ResolveModuleFn = (ctx) => registry.resolveModule(ctx);
   let report: { indexedFiles: number; failedFiles: number; retriedRefs: number };
@@ -160,7 +169,9 @@ export async function runIndexCommand(
       repoRoot: paths.worktreeRoot,
       baseDbPath: paths.indexBaseDbPath,
       baseSha: paths.indexBaseSha,
+      maxFileBytes,
       meta: {
+        ...(maxFileBytes === undefined ? {} : { max_file_bytes: String(maxFileBytes) }),
         supported_extensions: JSON.stringify(matchers.extensions),
         supported_filenames: JSON.stringify(matchers.fileNames),
         excluded_filenames: JSON.stringify(matchers.excludedFileNames),
@@ -178,9 +189,10 @@ export async function runIndexCommand(
       extractFile,
       resolveModule,
       loadResolvers: (relativePaths) => registry.loadProviders(relativePaths),
+      maxFileBytes,
     });
 
-    await pruneBaseSnapshotsLru(paths.cacheRoot, 3);
+    await pruneBaseSnapshotsLru(paths.cacheRoot, maxBaseSnapshots);
   } finally {
     progress.stop();
   }

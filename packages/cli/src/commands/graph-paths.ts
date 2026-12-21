@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
+import { readKolidConfig, type KolidConfig } from "@kolid/harness/config-safety";
 import {
   hashPathKey,
   resolveCacheRoot,
@@ -20,6 +21,8 @@ export interface ResolvedWorktreeStorePaths {
   isShallow: boolean;
   deltaDbPath: string;
   worktreeHash: string;
+  /** `kolid.json` of the worktree; `baseRef` already applied to the paths above. */
+  config: KolidConfig | undefined;
 }
 
 function tryGit(cwd: string, args: string[]): string | undefined {
@@ -36,10 +39,10 @@ function tryGit(cwd: string, args: string[]): string | undefined {
 
 export async function resolveWorktreeStorePaths(
   cwd: string,
-  defaultBaseRef = "origin/main",
   explicitBaseSha?: string | undefined,
 ): Promise<ResolvedWorktreeStorePaths> {
   const worktreeRoot = tryGit(cwd, ["rev-parse", "--show-toplevel"]) ?? resolve(cwd);
+  const config = readKolidConfig(worktreeRoot);
   const gitCommonRaw = tryGit(worktreeRoot, ["rev-parse", "--git-common-dir"]);
   const gitCommonDir =
     gitCommonRaw !== undefined ? resolve(worktreeRoot, gitCommonRaw) : undefined;
@@ -50,7 +53,7 @@ export async function resolveWorktreeStorePaths(
   const selected = await selectNearestBaseSnapshot({
     worktreeRoot,
     cacheRoot,
-    defaultBaseRef,
+    defaultBaseRef: config?.baseRef,
     explicitBaseSha,
   });
 
@@ -66,5 +69,6 @@ export async function resolveWorktreeStorePaths(
     isShallow: selected.isShallow,
     deltaDbPath: join(cacheRoot, "worktrees", `wt-${worktreeHash}`, "delta.db"),
     worktreeHash,
+    config,
   };
 }

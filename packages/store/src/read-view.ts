@@ -452,6 +452,7 @@ export class UnifiedReadView {
     const deltaByPath = new Map(this.getDeltaChanges().map((c) => [c.filePath, c]));
     const baseHashStmt = this.baseDb.prepare("SELECT content_hash FROM files WHERE relative_path = ?");
     const isSupported = this.supportedMatcher();
+    const maxBytes = Number(readStoreMeta(this.baseDb)["max_file_bytes"] ?? MAX_SYNC_FILE_BYTES);
     const driftFiles: string[] = [];
     for (const raw of dirtyPaths) {
       const path = toCanonicalPosixPath(raw);
@@ -460,7 +461,7 @@ export class UnifiedReadView {
       let buf: Buffer | undefined;
       try {
         const st = statSync(join(worktreeRoot, path));
-        if (st.isFile() && st.size <= MAX_SYNC_FILE_BYTES) buf = readFileSync(join(worktreeRoot, path));
+        if (st.isFile() && st.size <= maxBytes) buf = readFileSync(join(worktreeRoot, path));
         else if (st.isFile()) continue;
       } catch {
         buf = undefined;

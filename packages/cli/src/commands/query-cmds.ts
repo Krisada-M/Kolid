@@ -27,6 +27,7 @@ async function ensureFreshOverlay(cwd: string, options?: { allowPlugins?: boolea
     extractFile: (ctx) => registry.extractFile(ctx),
     loadResolvers: (paths) => registry.loadProviders(paths),
     resolveModule: (ctx) => registry.resolveModule(ctx),
+    maxFileBytes: paths.config?.cache?.maxFileBytes,
   });
   return paths;
 }
