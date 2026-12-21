@@ -41,41 +41,24 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-function normalizeCandidatePath(rawPath: string, cwd: string): {
-  relative: string;
-  normalizedFull: string;
-  base: string;
-} {
-  const posixRaw = toPosix(rawPath.trim());
-  const posixCwd = toPosix(path.resolve(cwd));
-
-  let normalizedFull: string;
-  let relative: string;
-
-  if (posixRaw.startsWith("/")) {
-    normalizedFull = path.posix.normalize(posixRaw);
-    if (normalizedFull === posixCwd) {
-      relative = "";
-    } else if (normalizedFull.startsWith(`${posixCwd}/`)) {
-      relative = normalizedFull.slice(posixCwd.length + 1);
-    } else {
-      relative = normalizedFull.replace(/^\/+/, "");
-    }
-  } else {
-    const joined = path.posix.normalize(path.posix.join(posixCwd, posixRaw));
-    normalizedFull = joined;
-    if (joined.startsWith(`${posixCwd}/`)) {
-      relative = joined.slice(posixCwd.length + 1);
-    } else {
-      relative = path.posix.normalize(posixRaw).replace(/^\.\//, "");
-    }
+/** Nearest ancestor of `cwd` holding `.git` (directory, or file in a linked worktree); `cwd` itself otherwise. */
+export function findRepoRoot(cwd: string): string {
+  const start = path.resolve(cwd);
+  let dir = start;
+  while (!fs.existsSync(path.join(dir, ".git"))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) return start;
+    dir = parent;
   }
+  return dir;
+}
 
-  return {
-    relative,
-    normalizedFull,
-    base: path.posix.basename(normalizedFull),
-  };
+/** Relative paths resolve from `cwd`. */
+function resolveFromCwd(rawPath: string, cwd: string): string {
+  const posixRaw = toPosix(rawPath.trim());
+  return posixRaw.startsWith("/")
+    ? path.posix.normalize(posixRaw)
+    : path.posix.join(toPosix(path.resolve(cwd)), posixRaw);
 }
 
 /** Supports `*`, `**`, and `?`; every other character matches literally. */
@@ -112,9 +95,12 @@ export function matchesProtectedPath(
   rawPath: string,
   cwd: string,
   patterns: readonly string[] = DEFAULT_PROTECTED_PATHS,
+  root: string = findRepoRoot(cwd),
 ): string | null {
   if (!rawPath || rawPath.startsWith("-")) return null;
-  const { relative, base } = normalizeCandidatePath(rawPath, cwd);
+  const full = resolveFromCwd(rawPath, cwd);
+  const relative = path.posix.relative(toPosix(root), full);
+  const base = path.posix.basename(full);
 
   for (const pattern of patterns) {
     const normalizedPattern = toPosix(pattern).replace(/^\.\//, "");
@@ -414,7 +400,7 @@ export function targetsOnlyFile(payload: unknown, filePath: string, options: Eva
   if (!isPlainRecord(payload) || typeof payload.tool_name !== "string") return false;
   const cwd = payloadCwd(payload, options);
   const target = toPosix(path.resolve(filePath));
-  const isTarget = (raw: string) => normalizeCandidatePath(raw, cwd).normalizedFull === target;
+  const isTarget = (raw: string) => resolveFromCwd(raw, cwd) === target;
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 
   if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
@@ -444,12 +430,13 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   }
 
   const cwd = payloadCwd(payload, options);
+  const root = findRepoRoot(cwd);
   const protectedPaths = options.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 
   if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
     for (const target of collectFileToolPaths(toolInput)) {
-      const rule = matchesProtectedPath(target, cwd, protectedPaths);
+      const rule = matchesProtectedPath(target, cwd, protectedPaths, root);
       if (rule) {
         return {
           allow: false,
@@ -466,7 +453,7 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   if (payload.tool_name === "Bash") {
     const command = typeof toolInput.command === "string" ? toolInput.command : "";
     for (const target of extractMutatedTargetsFromCommand(command, cwd)) {
-      const rule = matchesProtectedPath(target, cwd, protectedPaths);
+      const rule = matchesProtectedPath(target, cwd, protectedPaths, root);
       if (rule) {
         return {
           allow: false,

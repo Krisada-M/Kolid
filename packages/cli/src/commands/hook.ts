@@ -6,7 +6,7 @@ import {
   readKolidConfig,
   readSafeJsonObject,
 } from "@kolid/harness/config-safety";
-import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
+import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, findRepoRoot, targetsOnlyFile } from "@kolid/harness/policy";
 
 interface ProtectedPathsState {
   paths: readonly string[];
@@ -57,7 +57,9 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       return 2;
     }
 
-    const configPath = path.join(cwd, "kolid.json");
+    const payloadCwd = (payload as { cwd?: unknown } | null)?.cwd;
+    const sessionCwd = typeof payloadCwd === "string" && payloadCwd.length > 0 ? payloadCwd : cwd;
+    const configPath = path.join(findRepoRoot(sessionCwd), "kolid.json");
     let config: ProtectedPathsState;
     try {
       config = loadProtectedPaths(configPath);

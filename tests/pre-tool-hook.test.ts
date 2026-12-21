@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -95,6 +95,31 @@ describe("kolid hook pre-tool", () => {
   it("fails closed (exit 2) on malformed JSON stdin", () => {
     const res = runPreToolHook("{not-valid-json");
     assert.equal(res.status, 2, `Expected exit 2 on malformed JSON, got ${res.status}`);
+  });
+
+  it("matches protected paths and loads kolid.json from the repo root when cwd is a subdirectory", (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "kolid-hook-subdir-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const sub = path.join(root, "src");
+    mkdirSync(path.join(root, ".git"));
+    mkdirSync(sub);
+    writeFileSync(path.join(root, "kolid.json"), JSON.stringify({ protectedPaths: ["secrets/**"] }));
+    const run = (tool_name: string, tool_input: Record<string, string>) =>
+      runPreToolHook({ tool_name, tool_input, cwd: sub }, sub);
+
+    for (const filePath of [
+      path.join(root, ".github/workflows/x.yml"),
+      "../.github/workflows/x.yml",
+      path.join(root, "secrets/key.pem"),
+      "../secrets/key.pem",
+    ]) {
+      const res = run("Edit", { file_path: filePath });
+      assert.equal(res.status, 2, `Expected block for ${filePath} (${res.stderr})`);
+    }
+    const bash = run("Bash", { command: `echo x > ${path.join(root, ".github/workflows/x.yml")}` });
+    assert.equal(bash.status, 2, bash.stderr);
+    const allowed = run("Edit", { file_path: path.join(sub, "index.ts") });
+    assert.equal(allowed.status, 0, allowed.stderr);
   });
 
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
