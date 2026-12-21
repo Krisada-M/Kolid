@@ -78,7 +78,8 @@ function normalizeCandidatePath(rawPath: string, cwd: string): {
   };
 }
 
-function globToRegExp(glob: string): RegExp {
+/** Supports `*`, `**`, and `?`; every other character matches literally. */
+export function globToRegExp(glob: string): RegExp {
   const normalized = toPosix(glob).replace(/^\.\//, "");
   let re = "^";
   for (let i = 0; i < normalized.length; i++) {
@@ -396,6 +397,43 @@ export interface EvaluatePreToolOptions {
   readonly protectedPaths?: readonly string[];
 }
 
+const GIT_REPAIR_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  checkout: new Set(["--theirs", "--ours", "--merge", "-m", "--"]),
+  restore: new Set(["--theirs", "--ours", "--merge", "-m", "--staged", "-S", "--worktree", "-W", "--"]),
+};
+
+function payloadCwd(payload: Record<string, unknown>, options: EvaluatePreToolOptions): string {
+  return typeof payload.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : (options.cwd ?? process.cwd());
+}
+
+/**
+ * True when the tool call can only rewrite `filePath`: a file-edit tool whose every target is that file,
+ * or one plain `git checkout|restore [flags] <filePath>` with no chaining, redirection, or env prefix.
+ */
+export function targetsOnlyFile(payload: unknown, filePath: string, options: EvaluatePreToolOptions = {}): boolean {
+  if (!isPlainRecord(payload) || typeof payload.tool_name !== "string") return false;
+  const cwd = payloadCwd(payload, options);
+  const target = toPosix(path.resolve(filePath));
+  const isTarget = (raw: string) => normalizeCandidatePath(raw, cwd).normalizedFull === target;
+  const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
+
+  if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
+    const paths = collectFileToolPaths(toolInput);
+    return paths.length > 0 && paths.every(isTarget);
+  }
+  if (payload.tool_name !== "Bash" || typeof toolInput.command !== "string") return false;
+
+  const segments = tokenizeShellCommand(toolInput.command);
+  const segment = segments[0];
+  if (segments.length !== 1 || segment === undefined) return false;
+  if (segment.redirections.length > 0 || segment.envAssignments.length > 0) return false;
+  const [git, subcommand, ...args] = segment.argv;
+  const flags = subcommand === undefined ? undefined : GIT_REPAIR_FLAGS[subcommand];
+  if (git !== "git" || flags === undefined) return false;
+  const files = args.filter((arg) => !flags.has(arg) && !(subcommand === "restore" && arg.startsWith("--source=")));
+  return files.length > 0 && files.every((arg) => !arg.startsWith("-") && isTarget(arg));
+}
+
 export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOptions = {}): HookDecision {
   if (!isPlainRecord(payload) || typeof payload.tool_name !== "string" || payload.tool_name.length === 0) {
     return {
@@ -405,10 +443,7 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
     };
   }
 
-  const cwd =
-    typeof payload.cwd === "string" && payload.cwd.length > 0
-      ? payload.cwd
-      : (options.cwd ?? process.cwd());
+  const cwd = payloadCwd(payload, options);
   const protectedPaths = options.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 

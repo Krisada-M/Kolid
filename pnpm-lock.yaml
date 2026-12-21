@@ -202,6 +202,9 @@ importers:
       '@kolid/mcp':
         specifier: workspace:*
         version: link:../mcp
+      '@kolid/pack-go':
+        specifier: workspace:*
+        version: link:../../packs/go
       '@kolid/pack-json':
         specifier: workspace:*
         version: link:../../packs/json
@@ -257,6 +260,12 @@ importers:
       '@kolid/kernel':
         specifier: workspace:*
         version: link:../kernel
+
+  packs/go:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
 
   packs/json:
     dependencies:

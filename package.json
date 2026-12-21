@@ -13,16 +13,21 @@
     "kolid.example.json",
     "README.md"
   ],
+  "omp": {
+    "skills": [
+      "./skills"
+    ]
+  },
   "engines": {
     "node": ">=22.5.0"
   },
   "packageManager": "pnpm@12.10.1",
   "scripts": {
-    "build": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packages/cli && node -e \"import('node:fs').then(f=>f.chmodSync('packages/cli/dist/bin.js',0o755))\"",
+    "build": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packs/go packages/cli && node -e \"import('node:fs').then(f=>f.chmodSync('packages/cli/dist/bin.js',0o755))\"",
     "build:npm": "node scripts/build-npm.mjs",
     "prepare": "node scripts/build-npm.mjs",
     "pack:npm": "npm run build:npm && npm pack",
-    "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packages/cli && tsc -p tsconfig.tests.json --noEmit",
+    "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packs/go packages/cli && tsc -p tsconfig.tests.json --noEmit",
     "test": "pnpm run build && node --test \"tests/*.test.ts\" \"packages/*/test/*.test.ts\"",
     "test:invariants": "pnpm run build && node --test tests/lazy-engine.test.ts tests/microkernel-boundary.test.ts",
     "kolid": "node packages/cli/dist/bin.js"

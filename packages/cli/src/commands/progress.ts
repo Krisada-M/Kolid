@@ -35,6 +35,7 @@ const DOMAIN_VISUALS: Record<string, DomainVisualSpec> = {
   sql: { glyph: "⬡", monoGlyph: "S", ansiColor: "\x1b[33m", label: "sql" },        // Amber Schema hex
   rust: { glyph: "⬢", monoGlyph: "R", ansiColor: "\x1b[38;5;209m", label: "rs" },  // Coral Crate solid hex (1-cell wide)
   json: { glyph: "◫", monoGlyph: "J", ansiColor: "\x1b[32m", label: "json" },      // Emerald Spec block
+  go: { glyph: "◈", monoGlyph: "G", ansiColor: "\x1b[34m", label: "go" },
 };
 
 const DEFAULT_DOMAIN_VISUAL: DomainVisualSpec = {
@@ -78,7 +79,7 @@ function truncateMiddle(text: string, maxLen: number): string {
 
 /**
  * Render a 14-slot Polyglot DNA Ribbon where each slot lights up with the
- * single-cell domain glyph (◆ TS, ⬡ SQL, ⬢ Rust, ◫ JSON) of that slice of the repo.
+ * single-cell domain glyph (◆ TS, ⬡ SQL, ⬢ Rust, ◫ JSON, ◈ Go) of that slice of the repo.
  */
 function renderPolyglotDnaRibbon(
   completed: number,

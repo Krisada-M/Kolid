@@ -16,7 +16,8 @@
     { "path": "../../packs/ts" },
     { "path": "../../packs/sql" },
     { "path": "../../packs/json" },
-    { "path": "../../packs/rust" }
+    { "path": "../../packs/rust" },
+    { "path": "../../packs/go" }
   ],
   "include": ["src/**/*.ts"]
 }

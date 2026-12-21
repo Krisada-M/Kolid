@@ -7,15 +7,18 @@ import {
 import { reconcileWorktree } from "@kolid/store";
 import { resolveWorktreeStorePaths } from "./graph-paths.js";
 
-async function ensureFreshOverlay(cwd: string) {
-  const paths = await resolveWorktreeStorePaths(cwd);
+async function ensureFreshOverlay(cwd: string, options?: { allowPlugins?: boolean }) {
+  // Reconcile needs the provider registry, so load the ingest-backed index module only on this path.
+  const { resolveGraphContext } = await import("./index-cmd.js");
+  const { paths, usesPlugins, openRegistry } = await resolveGraphContext(cwd, options);
   if (!existsSync(paths.baseDbPath)) {
     throw new Error(
-      `Base store not found at ${paths.baseDbPath}. Run 'kolid index' first.`,
+      usesPlugins
+        ? `Trusted domain plugin store not found at ${paths.baseDbPath}. Run 'kolid index --allow-plugins' first.`
+        : `Base store not found at ${paths.baseDbPath}. Run 'kolid index' first.`,
     );
   }
-  const { createDefaultDomainRegistry } = await import("./index-cmd.js");
-  const registry = await createDefaultDomainRegistry();
+  const registry = await openRegistry();
   await reconcileWorktree({
     worktreeRoot: paths.worktreeRoot,
     baseDbPath: paths.baseDbPath,
@@ -29,8 +32,9 @@ async function ensureFreshOverlay(cwd: string) {
 export async function runImpactCommand(
   cwd: string,
   target: string,
+  options: { allowPlugins?: boolean } = {},
 ): Promise<{ exitCode: 0; stdout: string }> {
-  const paths = await ensureFreshOverlay(cwd);
+  const paths = await ensureFreshOverlay(cwd, options);
   const res = invokeKolidMcpTool(
     {
       worktreeRoot: paths.worktreeRoot,
@@ -43,8 +47,11 @@ export async function runImpactCommand(
   return { exitCode: 0, stdout: res.text };
 }
 
-export async function runDiffCommand(cwd: string): Promise<{ exitCode: 0; stdout: string }> {
-  const paths = await ensureFreshOverlay(cwd);
+export async function runDiffCommand(
+  cwd: string,
+  options: { allowPlugins?: boolean } = {},
+): Promise<{ exitCode: 0; stdout: string }> {
+  const paths = await ensureFreshOverlay(cwd, options);
   const res = invokeKolidMcpTool(
     {
       worktreeRoot: paths.worktreeRoot,

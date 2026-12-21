@@ -18,7 +18,7 @@ export interface RunSetupOptions {
   dryRun?: boolean | undefined;
 }
 
-const KOLID_SKILLS = [
+export const KOLID_SKILLS = [
   "kolid",
   "kolid-slice",
   "kolid-build",
@@ -35,7 +35,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Works identically from `packages/cli/dist/commands/setup.js` and from
  * `dist/npm/chunks/setup-*.js` inside the esbuild bundle.
  */
-function resolvePackagedSkillsDir(): string {
+export function resolvePackagedSkillsDir(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i++) {
     const candidate = path.join(dir, "skills");
@@ -49,7 +49,7 @@ function resolvePackagedSkillsDir(): string {
   throw new ConfigSafetyError("Bundled Kolid skills directory could not be located.");
 }
 
-function getTargetPaths(
+export function getTargetPaths(
   target: SetupTarget,
   cwd: string,
   homeDir: string,
@@ -77,7 +77,7 @@ function getTargetPaths(
       };
 }
 
-function buildMcpEntry(target: SetupTarget, httpPort?: number | undefined): Record<string, unknown> {
+export function buildMcpEntry(target: SetupTarget, httpPort?: number | undefined): Record<string, unknown> {
   if (httpPort !== undefined) {
     const url = `http://127.0.0.1:${httpPort}/mcp`;
     return target === "omp"
@@ -111,10 +111,16 @@ function mergeMcpConfig(
   return result;
 }
 
-function validateSkillDestination(skillsRoot: string): void {
+function isBundledSkillLink(destDir: string, source: string): boolean {
+  return fs.lstatSync(destDir, { throwIfNoEntry: false })?.isSymbolicLink() === true
+    && path.resolve(path.dirname(destDir), fs.readlinkSync(destDir)) === source;
+}
+
+function validateSkillDestination(skillsRoot: string, sourceSkillsDir: string): void {
   assertNotSymlink(skillsRoot);
   for (const name of KOLID_SKILLS) {
     const destDir = path.join(skillsRoot, name);
+    if (isBundledSkillLink(destDir, path.join(sourceSkillsDir, name))) continue;
     assertNotSymlink(destDir);
     assertNotSymlink(path.join(destDir, "SKILL.md"));
   }
@@ -124,12 +130,19 @@ function installSkills(sourceSkillsDir: string, skillsRoot: string): number {
   fs.mkdirSync(skillsRoot, { recursive: true });
   let installed = 0;
   for (const name of KOLID_SKILLS) {
-    const srcFile = path.join(sourceSkillsDir, name, "SKILL.md");
+    const source = path.join(sourceSkillsDir, name);
+    const destDir = path.join(skillsRoot, name);
+    if (isBundledSkillLink(destDir, source)) {
+      installed++;
+      continue;
+    }
+    assertNotSymlink(destDir);
+    const srcFile = path.join(source, "SKILL.md");
     if (!fs.existsSync(srcFile)) {
       throw new ConfigSafetyError(`Missing bundled skill file: ${srcFile}`);
     }
     const content = fs.readFileSync(srcFile, "utf8");
-    const destFile = path.join(skillsRoot, name, "SKILL.md");
+    const destFile = path.join(destDir, "SKILL.md");
     writeFileAtomic(destFile, content);
     installed++;
   }
@@ -222,7 +235,7 @@ export function runSetupCommand(
 
     for (const target of opts.targets) {
       const { skillsRoot, mcpConfigPath } = getTargetPaths(target, cwd, homeDir, project);
-      validateSkillDestination(skillsRoot);
+      validateSkillDestination(skillsRoot, sourceSkillsDir);
       const existing = readSafeJsonObject(mcpConfigPath);
       const merged = mergeMcpConfig(
         existing.exists ? existing.data : {},

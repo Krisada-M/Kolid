@@ -4,115 +4,52 @@
   "title": "Kolid Configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "version",
-    "domains"
-  ],
+  "required": ["version", "domains"],
   "properties": {
-    "$schema": {
-      "type": "string"
-    },
-    "version": {
-      "type": "integer",
-      "const": 1
-    },
-    "baseRef": {
-      "type": "string",
-      "default": "origin/main"
-    },
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "const": 1 },
+    "baseRef": { "type": "string", "default": "origin/main" },
     "cache": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "maxBaseSnapshots": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 10,
-          "default": 3
-        },
-        "maxFileBytes": {
-          "type": "integer",
-          "minimum": 65536,
-          "default": 2097152
-        },
-        "maxJsonBytes": {
-          "type": "integer",
-          "minimum": 4096,
-          "default": 524288
-        }
+        "maxBaseSnapshots": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+        "maxFileBytes": { "type": "integer", "minimum": 65536, "default": 2097152 },
+        "maxJsonBytes": { "type": "integer", "minimum": 4096, "default": 524288 }
       }
     },
     "domains": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ts": {
-          "type": "boolean",
-          "default": true
-        },
-        "rust": {
-          "type": "boolean",
-          "default": false
-        },
-        "sql": {
-          "type": "boolean",
-          "default": false
-        },
-        "json": {
-          "type": "boolean",
-          "default": true
-        }
+        "ts": { "type": "boolean", "default": true },
+        "rust": { "type": "boolean", "default": false },
+        "sql": { "type": "boolean", "default": false },
+        "json": { "type": "boolean", "default": true },
+        "go": { "type": "boolean" }
       }
     },
     "protectedPaths": {
       "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "default": [
-        ".env",
-        ".env.*",
-        ".kolid/baseline.sarif",
-        ".github/workflows/**",
-        ".claude/settings.json"
-      ]
+      "items": { "type": "string" },
+      "default": [".env", ".env.*", ".kolid/baseline.sarif", ".github/workflows/**", ".claude/settings.json"]
     },
     "sarif": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "baselinePath": {
-          "type": "string",
-          "default": ".kolid/baseline.sarif"
-        },
-        "failOnSeverity": {
-          "type": "string",
-          "enum": [
-            "error",
-            "warning"
-          ],
-          "default": "error"
-        },
+        "baselinePath": { "type": "string", "default": ".kolid/baseline.sarif" },
+        "failOnSeverity": { "type": "string", "enum": ["error", "warning"], "default": "error" },
         "tools": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "name",
-              "command"
-            ],
+            "required": ["name", "command"],
             "properties": {
-              "name": {
-                "type": "string"
-              },
-              "command": {
-                "type": "string"
-              },
-              "enabled": {
-                "type": "boolean",
-                "default": true
-              }
+              "name": { "type": "string" },
+              "command": { "type": "string" },
+              "enabled": { "type": "boolean", "default": true }
             }
           }
         }
@@ -122,23 +59,52 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "preToolBudgetMs": {
-          "type": "integer",
-          "minimum": 10,
-          "maximum": 100,
-          "default": 40
+        "preToolBudgetMs": { "type": "integer", "minimum": 10, "maximum": 100, "default": 40 },
+        "postToolBudgetMs": { "type": "integer", "minimum": 50, "maximum": 1000, "default": 300 },
+        "stopMaxRetries": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 }
+      }
+    },
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": { "type": "string", "enum": ["matt-result-clean", "strict-ts", "functional", "custom"] },
+        "naming": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "files": { "type": "string", "enum": ["camelCase", "kebab-case", "snake_case", "any"] } }
         },
-        "postToolBudgetMs": {
-          "type": "integer",
-          "minimum": 50,
-          "maximum": 1000,
-          "default": 300
+        "exports": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "forbidDefaultExport": { "type": "boolean" },
+            "allowDefaultExportGlobs": { "type": "array", "items": { "type": "string" } }
+          }
         },
-        "stopMaxRetries": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3,
-          "default": 2
+        "constraints": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "forbidAny": { "type": "boolean" },
+            "preferNodeProtocol": { "type": "boolean" },
+            "noConsoleLog": { "type": "boolean" },
+            "maxFileLines": { "type": "integer", "minimum": 20, "maximum": 5000 }
+          }
+        }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "module"],
+        "properties": {
+          "id": { "type": "string", "pattern": "\\S" },
+          "type": { "type": "string", "enum": ["domain", "checker"] },
+          "module": { "type": "string", "pattern": "^(?![/\\\\]|[A-Za-z]:)(?![\\s\\S]*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?=[\\s\\S]*\\S)[^\\u0000]+$" },
+          "enabled": { "type": "boolean", "default": true }
         }
       }
     }

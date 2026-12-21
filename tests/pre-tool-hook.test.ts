@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -93,6 +95,48 @@ describe("kolid hook pre-tool", () => {
   it("fails closed (exit 2) on malformed JSON stdin", () => {
     const res = runPreToolHook("{not-valid-json");
     assert.equal(res.status, 2, `Expected exit 2 on malformed JSON, got ${res.status}`);
+  });
+
+  it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
+    const cwd = mkdtempSync(path.join(tmpdir(), "kolid-hook-config-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const edit = (filePath: string) => ({ tool_name: "Edit", tool_input: { file_path: filePath } });
+    const bash = (command: string) => ({ tool_name: "Bash", tool_input: { command } });
+    const conflicted = '{\n<<<<<<< HEAD\n"version": 1,\n=======\n"version": 1,\n>>>>>>> theirs\n"domains": {}}\n';
+    for (const content of [conflicted, "{ invalid"]) {
+      writeFileSync(path.join(cwd, "kolid.json"), content);
+      for (const payload of [
+        edit("kolid.json"),
+        edit(path.join(cwd, "kolid.json")),
+        { tool_name: "Write", tool_input: { file_path: "./kolid.json", content: "{}" } },
+        bash("git checkout --theirs kolid.json"),
+        bash("git restore --source=HEAD -- kolid.json"),
+      ]) {
+        const res = runPreToolHook(payload, cwd);
+        assert.equal(res.status, 0, `Expected repair allowed: ${JSON.stringify(payload)} (${res.stderr})`);
+        assert.match(res.stderr, /warning/);
+      }
+      for (const payload of [
+        edit("src/index.ts"),
+        edit(".env"),
+        bash("git checkout --theirs kolid.json && rm -rf src"),
+        bash("git checkout --theirs kolid.json src/index.ts"),
+        bash("git checkout --theirs kolid.json > .env"),
+        bash("rm kolid.json"),
+        bash("echo hi"),
+      ]) {
+        const res = runPreToolHook(payload, cwd);
+        assert.equal(res.status, 2, `Expected block: ${JSON.stringify(payload)} (${res.stderr})`);
+      }
+    }
+
+    const linked = mkdtempSync(path.join(tmpdir(), "kolid-hook-link-"));
+    t.after(() => rmSync(linked, { recursive: true, force: true }));
+    writeFileSync(path.join(cwd, "kolid.json"), conflicted);
+    symlinkSync(path.join(cwd, "kolid.json"), path.join(linked, "kolid.json"));
+    const res = runPreToolHook(edit("kolid.json"), linked);
+    assert.equal(res.status, 2, res.stderr);
+    assert.match(res.stderr, /symlink/i);
   });
 
   it("meets p95 < 40 ms budget across 100 real subprocess invocations", () => {

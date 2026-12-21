@@ -62,9 +62,17 @@ function resolveWorkspaceFile(fromFile: string, specifier: string): string | nul
     return fs.existsSync(entry) ? entry : null;
   }
 
+  if (specifier === "@kolid/kernel/path-safety") {
+    return path.join(REPO_ROOT, "packages", "kernel", "src", "path-safety.ts");
+  }
+
   if (specifier === "@kolid/harness") {
     const entry = path.join(REPO_ROOT, "packages/harness/src/index.ts");
     return fs.existsSync(entry) ? entry : null;
+  }
+
+  if (specifier === "@kolid/harness/config-safety") {
+    return path.join(REPO_ROOT, "packages", "harness", "src", "config-safety.ts");
   }
 
   if (specifier === "@kolid/harness/policy") {

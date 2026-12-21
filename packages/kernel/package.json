@@ -11,6 +11,10 @@
     "./graph-types": {
       "types": "./dist/graph-types.d.ts",
       "default": "./dist/graph-types.js"
+    },
+    "./path-safety": {
+      "types": "./dist/path-safety.d.ts",
+      "default": "./dist/path-safety.js"
     }
   },
   "scripts": {

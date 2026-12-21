@@ -11,6 +11,10 @@
     "./policy": {
       "types": "./dist/policy.d.ts",
       "default": "./dist/policy.js"
+    },
+    "./config-safety": {
+      "types": "./dist/config-safety.d.ts",
+      "default": "./dist/config-safety.js"
     }
   },
   "dependencies": {

@@ -10,8 +10,10 @@ const ENTRY_POINT = path.join(REPO_ROOT, "packages", "cli", "src", "bin.ts");
 const WORKSPACE_ALIASES = new Map([
   ["@kolid/kernel", "packages/kernel/src/index.ts"],
   ["@kolid/kernel/graph-types", "packages/kernel/src/graph-types.ts"],
+  ["@kolid/kernel/path-safety", "packages/kernel/src/path-safety.ts"],
   ["@kolid/harness", "packages/harness/src/index.ts"],
   ["@kolid/harness/policy", "packages/harness/src/policy.ts"],
+  ["@kolid/harness/config-safety", "packages/harness/src/config-safety.ts"],
   ["@kolid/sarif", "packages/sarif/src/index.ts"],
   ["@kolid/store", "packages/store/src/index.ts"],
   ["@kolid/ingest", "packages/ingest/src/index.ts"],
@@ -21,6 +23,7 @@ const WORKSPACE_ALIASES = new Map([
   ["@kolid/pack-sql", "packs/sql/src/index.ts"],
   ["@kolid/pack-json", "packs/json/src/index.ts"],
   ["@kolid/pack-rust", "packs/rust/src/index.ts"],
+  ["@kolid/pack-go", "packs/go/src/index.ts"],
 ]);
 
 /** @type {import("esbuild").Plugin} */

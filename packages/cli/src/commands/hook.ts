@@ -1,71 +1,38 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse } from "@kolid/harness/policy";
+import {
+  assertNotSymlink,
+  ConfigSafetyError,
+  readKolidConfig,
+  readSafeJsonObject,
+} from "@kolid/harness/config-safety";
+import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
 
-function loadProtectedPaths(cwd: string): readonly string[] {
-  const configPath = path.join(cwd, "kolid.json");
-  try {
-    if (!fs.existsSync(configPath)) return DEFAULT_PROTECTED_PATHS;
-    const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as unknown;
-    if (
-      typeof raw === "object" &&
-      raw !== null &&
-      "protectedPaths" in raw &&
-      Array.isArray((raw as { protectedPaths: unknown }).protectedPaths)
-    ) {
-      const list = (raw as { protectedPaths: unknown[] }).protectedPaths;
-      if (list.every((item): item is string => typeof item === "string")) {
-        return [...new Set([...DEFAULT_PROTECTED_PATHS, ...list])];
-      }
-    }
-  } catch {
-    return DEFAULT_PROTECTED_PATHS;
-  }
-  return DEFAULT_PROTECTED_PATHS;
+interface ProtectedPathsState {
+  paths: readonly string[];
+  brokenConfig?: string;
 }
 
-function loadCheckConfig(cwd: string): {
-  baselinePath: string;
-  failOnSeverity?: "error" | "warning" | undefined;
-  tools: Array<{ name: string; command: string; enabled?: boolean | undefined }>;
-} {
-  const defaults = { baselinePath: ".kolid/baseline.sarif", tools: [] as Array<{ name: string; command: string; enabled?: boolean | undefined }> };
-  const configPath = path.join(cwd, "kolid.json");
+/**
+ * Symlinked or non-regular configs throw (fail closed). Broken content (conflict markers, invalid JSON)
+ * keeps the default protected paths and reports `brokenConfig` so only a repair of the file is allowed.
+ */
+function loadProtectedPaths(configPath: string): ProtectedPathsState {
+  const stat = assertNotSymlink(configPath);
+  if (stat === null) return { paths: DEFAULT_PROTECTED_PATHS };
+  if (!stat.isFile()) throw new ConfigSafetyError(`Refusing to read non-regular file: ${configPath}`);
+  let paths: unknown;
   try {
-    if (!fs.existsSync(configPath)) return defaults;
-    const raw = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
-    const sarif =
-      typeof raw.sarif === "object" && raw.sarif !== null
-        ? (raw.sarif as Record<string, unknown>)
-        : undefined;
-    const baselinePath =
-      typeof sarif?.baselinePath === "string" ? sarif.baselinePath : defaults.baselinePath;
-    const failOnSeverity =
-      sarif?.failOnSeverity === "error" || sarif?.failOnSeverity === "warning"
-        ? sarif.failOnSeverity
-        : undefined;
-    const tools: Array<{ name: string; command: string; enabled?: boolean | undefined }> = [];
-    if (Array.isArray(sarif?.tools)) {
-      for (const item of sarif.tools) {
-        if (
-          typeof item === "object" &&
-          item !== null &&
-          typeof (item as { name?: unknown }).name === "string" &&
-          typeof (item as { command?: unknown }).command === "string"
-        ) {
-          const tool = item as { name: string; command: string; enabled?: unknown };
-          tools.push({
-            name: tool.name,
-            command: tool.command,
-            enabled: typeof tool.enabled === "boolean" ? tool.enabled : undefined,
-          });
-        }
-      }
-    }
-    return { baselinePath, failOnSeverity, tools };
-  } catch {
-    return defaults;
+    const config = readSafeJsonObject(configPath);
+    paths = config.exists ? config.data["protectedPaths"] : undefined;
+  } catch (err) {
+    if (err instanceof ConfigSafetyError) return { paths: DEFAULT_PROTECTED_PATHS, brokenConfig: err.message };
+    throw err;
   }
+  if (Array.isArray(paths) && paths.every((item): item is string => typeof item === "string")) {
+    return { paths: [...new Set([...DEFAULT_PROTECTED_PATHS, ...paths])] };
+  }
+  return { paths: DEFAULT_PROTECTED_PATHS };
 }
 
 export async function runHookCommand(args: readonly string[], cwd: string = process.cwd()): Promise<number> {
@@ -90,12 +57,28 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       return 2;
     }
 
-    const protectedPaths = loadProtectedPaths(cwd);
-    const decision = evaluatePreToolUse(payload, { cwd, protectedPaths });
+    const configPath = path.join(cwd, "kolid.json");
+    let config: ProtectedPathsState;
+    try {
+      config = loadProtectedPaths(configPath);
+    } catch (err) {
+      process.stderr.write(`kolid hook pre-tool: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 2;
+    }
+    const decision = evaluatePreToolUse(payload, { cwd, protectedPaths: config.paths });
     if (!decision.allow) {
       process.stderr.write(`kolid hook pre-tool: ${decision.reason ?? "blocked"}\n`);
+      return decision.exitCode;
     }
-    return decision.exitCode;
+    if (config.brokenConfig === undefined) return decision.exitCode;
+    if (targetsOnlyFile(payload, configPath, { cwd })) {
+      process.stderr.write(`kolid hook pre-tool: warning: ${config.brokenConfig} Allowing this repair of kolid.json only.\n`);
+      return 0;
+    }
+    process.stderr.write(
+      `kolid hook pre-tool: ${config.brokenConfig} Fix kolid.json first; only edits to kolid.json are allowed until it parses.\n`,
+    );
+    return 2;
   }
 
   if (event === "stop") {
@@ -112,32 +95,35 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       payload = {};
     }
     const effectiveCwd = typeof payload.cwd === "string" ? payload.cwd : cwd;
-    const cfg = loadCheckConfig(effectiveCwd);
     const [{ evaluateStopHook }, { runCheckCommand }] = await Promise.all([
       import("@kolid/harness"),
       import("./check.js"),
     ]);
-    const decision = await evaluateStopHook(payload, {
-      runCheck: async () => {
-        const outcome = await runCheckCommand({
-          cwd: effectiveCwd,
-          baselinePath: cfg.baselinePath,
-          failOnSeverity: cfg.failOnSeverity,
-          ratchet: true,
-          tools: cfg.tools,
-        });
-        return {
-          passed: outcome.exitCode === 0,
-          blockingCount: outcome.blockingCount,
-          shrunkCount: outcome.shrunkCount,
-          details: outcome.stderr.trim().length > 0 ? outcome.stderr.trim().split("\n") : [],
-        };
-      },
-    });
-    if (decision.stderr.length > 0) {
-      process.stderr.write(decision.stderr);
+    try {
+      const decision = await evaluateStopHook(payload, {
+        runCheck: async () => {
+          const cfg = readKolidConfig(effectiveCwd)?.sarif;
+          // sarif.tools run only behind the plugin trust gate inside runCheckCommand.
+          const outcome = await runCheckCommand({
+            cwd: effectiveCwd,
+            baselinePath: cfg?.baselinePath ?? ".kolid/baseline.sarif",
+            failOnSeverity: cfg?.failOnSeverity,
+            ratchet: true,
+          });
+          return {
+            passed: outcome.exitCode === 0,
+            blockingCount: outcome.blockingCount,
+            shrunkCount: outcome.shrunkCount,
+            details: outcome.stderr.trim().length > 0 ? outcome.stderr.trim().split("\n") : [],
+          };
+        },
+      });
+      if (decision.stderr.length > 0) process.stderr.write(decision.stderr);
+      return decision.exitCode;
+    } catch (err) {
+      process.stderr.write(`kolid hook stop: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 2;
     }
-    return decision.exitCode;
   }
 
   if (event === "post-tool") {

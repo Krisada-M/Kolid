@@ -7,6 +7,7 @@ description: Run Osmani 5-axis code review (Correctness, Readability, Architectu
 
 ## Step 1 — Mechanical Gate First
 Run `kolid_diff` and `kolid_check` (plus `pnpm typecheck && pnpm test && pnpm test:invariants`). Let Kolid handle lint, SARIF ratchet, and import cycles so review focuses on logic and design.
+If present, read `.kolid/style.md` and run `kolid style check --ratchet`. Enforce its Review & Authoring Guidelines (function length, nesting, params, Result pattern) yourself; SARIF does not check them.
 
 ## Step 2 — 5-Axis Review
 Audit the diff across all 5 axes:

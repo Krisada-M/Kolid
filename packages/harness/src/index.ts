@@ -1,16 +1,20 @@
 export {
   assertNotSymlink,
   buildDefaultKolidConfig,
+  buildDefaultStyleConfig,
   ConfigSafetyError,
   hasMergeConflictMarkers,
   KOLID_PRE_TOOL_COMMAND,
   KOLID_PRE_TOOL_MATCHER,
   mergeClaudeSettings,
+  readKolidConfig,
   readSafeJsonObject,
   validateKolidConfig,
   writeFileAtomic,
   type KolidConfig,
+  type KolidPluginConfig,
   type KolidSarifTool,
+  type KolidStyleConfig,
 } from "./config-safety.js";
 export {
   DEFAULT_PROTECTED_PATHS,

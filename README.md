@@ -37,7 +37,7 @@ cd /path/to/your-project
 # (abort ทันทีถ้าเจอ symlink, JSON เสีย หรือ merge conflict markers)
 kolid init
 
-# สร้าง Base Store (รองรับ TS/JS, Rust, SQL, JSON; อัตโนมัติย้ายออกจาก WSL2 /mnt/* ไป $XDG_CACHE_HOME)
+# สร้าง Base Store (รองรับ TS/JS, Rust, SQL, JSON, Go; อัตโนมัติย้ายออกจาก WSL2 /mnt/* ไป $XDG_CACHE_HOME)
 kolid index
 ```
 
@@ -68,7 +68,18 @@ kolid check --input report.sarif --baseline .kolid/baseline.sarif --fail-on erro
 kolid baseline merge <base:%O> <ours:%A> <theirs:%B> [path:%P]
 ```
 
-> `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วนการรัน `sarif.tools` จาก `kolid.json` อัตโนมัติอยู่ใน `kolid hook stop`
+> `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วน `sarif.tools` จาก `kolid.json` จะรันใน `kolid check` และ `kolid hook stop` เฉพาะเมื่อผ่าน trust gate (`--allow-plugins` หรือ `KOLID_ALLOW_PLUGINS=1`)
+
+With `style` configured in `kolid.json`, `kolid check` includes style findings unless you supply `--input`.
+
+```bash
+kolid style init
+kolid style check --ratchet
+```
+
+`kolid style init` adds the `matt-result-clean` profile and creates `.kolid/style.md`. `--force` refreshes the guide and leaves your existing style configuration intact. `kolid style check` audits files Git does not ignore (`git ls-files -co --exclude-standard`). Function length, nesting depth, parameter count, and the Result pattern are review and authoring guidelines in `.kolid/style.md`; `kolid-review` checks them, SARIF does not.
+
+An unsafe or invalid `kolid.json` makes `kolid check` and `kolid style` exit `2`; blocking findings exit `1`.
 
 ### 4. ติดตั้ง Skills & MCP เข้า `omp` และ `agy`
 ```bash
@@ -79,6 +90,16 @@ kolid setup all --project    # ติดตั้งเฉพาะในโป�
 kolid setup agy --http 3847  # ตั้งค่าใช้ Shared Stateless HTTP MCP สำหรับ /swarm
 kolid setup all --dry-run    # ตรวจแผนโดยไม่เขียนไฟล์
 ```
+
+Use `kolid plugin list` to inspect repo plugins and integration status. `kolid plugin sync --target all --scope project --dry-run` previews symlinks and MCP changes. Remove `--dry-run` to apply them. Without `--scope`, sync targets your home directory. Sync keeps an existing `mcpServers.kolid` entry as is (HTTP transport, `env`, custom command) and prints `MCP: existing entry kept`; pass `--force-mcp` to replace it with the default stdio entry.
+
+Repo plugins are disabled by default. `index`, `impact`, and `diff` can load domain plugins. `check` and the Stop hook can run checker plugins and `sarif.tools` commands unless you supply `--input`. To opt in, pass `--allow-plugins` or set `KOLID_ALLOW_PLUGINS=1`. Enable plugins only in repositories you trust. The entry path is confined to the repository, but the code runs with your process permissions.
+
+If `kolid.json` has merge conflict markers or invalid JSON, `kolid hook pre-tool` still enforces the default protected paths and allows only edits to `kolid.json` itself (file-edit tools, or `git checkout|restore [--theirs|--ours] kolid.json`). A symlinked `kolid.json` blocks every tool call.
+
+Add a `plugins` array to `kolid.json`. Each entry needs `id`, `type` (`domain` or `checker`), and a repository-relative `module` path. Use `enabled: false` to skip an entry. A domain module exports a `DomainProvider` as `default` or `provider`. A checker exports `default` or `check`, receives `{ repoRoot, files }`, and returns a SARIF 2.1.0 object or JSON string.
+
+Trusted domain plugins use a separate graph cache keyed by worktree, ordered enabled domains, and each validated entry module's bytes. `index`, `impact`, and `diff` select that cache with `--allow-plugins` or `KOLID_ALLOW_PLUGINS=1`; without active trusted domains they use the default cache. `status` and MCP use the default cache. Build a trusted cache with `kolid index --allow-plugins` before querying it. Rebuild after changing domain plugin configuration or code, including imported modules: the key tracks entry module bytes, not transitive imports. Use `kolid index` with `KOLID_ALLOW_PLUGINS` unset to rebuild the default cache.
 
 ### 5. MCP Server (5 Read-Only Tools)
 ```bash

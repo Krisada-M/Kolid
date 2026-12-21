@@ -1,4 +1,13 @@
+import { ConfigSafetyError } from "@kolid/harness/config-safety";
+import type { RunCheckOutcome } from "./commands/check.js";
 import { runHookCommand } from "./commands/hook.js";
+
+/** Unsafe or invalid kolid.json exits 2 so callers can tell it apart from blocking findings (exit 1). */
+function reportConfigError(command: string, error: unknown): 2 {
+  if (!(error instanceof ConfigSafetyError)) throw error;
+  process.stderr.write(`kolid ${command}: ${error.message.replaceAll("\n", " ")}\n`);
+  return 2;
+}
 
 function getFlagValue(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -11,10 +20,12 @@ export async function runCli(
 ): Promise<number> {
   const command = argv[0];
   const rest = argv.slice(1);
+  if (command === "hook") return runHookCommand(rest, cwd);
+  const delimiter = rest.indexOf("--");
+  const pluginFlag = rest.indexOf("--allow-plugins");
+  const allowPlugins = pluginFlag >= 0 && (delimiter < 0 || pluginFlag < delimiter);
 
   switch (command) {
-    case "hook":
-      return runHookCommand(rest, cwd);
     case "init": {
       const { runInitCommand } = await import("./commands/init.js");
       return runInitCommand(cwd, { claude: rest.includes("--claude") });
@@ -22,24 +33,25 @@ export async function runCli(
     case "index": {
       const { runIndexCommand } = await import("./commands/index-cmd.js");
       const noProgress = rest.includes("--no-progress") || rest.includes("--quiet");
-      const out = await runIndexCommand(cwd, { progress: !noProgress });
+      const out = await runIndexCommand(cwd, { progress: !noProgress, allowPlugins });
       process.stdout.write(out.stdout);
       return out.exitCode;
     }
     case "impact": {
-      const target = rest[0];
+      const target = rest.find((arg, index) => arg !== "--" &&
+        (arg !== "--allow-plugins" || (delimiter >= 0 && index > delimiter)));
       if (!target) {
-        process.stderr.write("Usage: kolid impact <symbol-or-path>\n");
+        process.stderr.write("Usage: kolid impact <symbol-or-path> [--allow-plugins]\n");
         return 1;
       }
       const { runImpactCommand } = await import("./commands/query-cmds.js");
-      const out = await runImpactCommand(cwd, target);
+      const out = await runImpactCommand(cwd, target, { allowPlugins });
       process.stdout.write(out.stdout);
       return out.exitCode;
     }
     case "diff": {
       const { runDiffCommand } = await import("./commands/query-cmds.js");
-      const out = await runDiffCommand(cwd);
+      const out = await runDiffCommand(cwd, { allowPlugins });
       process.stdout.write(out.stdout);
       return out.exitCode;
     }
@@ -70,28 +82,69 @@ export async function runCli(
     }
     case "check": {
       const { runCheckCommand } = await import("./commands/check.js");
-      const baselinePath = getFlagValue(rest, "--baseline") ?? ".kolid/baseline.sarif";
-      const severityRaw = getFlagValue(rest, "--fail-on");
-      const failOnSeverity =
-        severityRaw === "error" || severityRaw === "warning" ? severityRaw : undefined;
+      let baselinePath: string | undefined;
+      let severity: string | undefined;
+      let ratchet = false;
+      let updateBaseline = false;
+      let allowCheckerPlugins = false;
       const inputSarifPaths: string[] = [];
       for (let i = 0; i < rest.length; i++) {
-        if (rest[i] === "--input" && rest[i + 1]) {
-          inputSarifPaths.push(rest[i + 1]!);
-          i++;
-        }
+        const arg = rest[i];
+        if (arg === "--") break;
+        if (arg === "--baseline") {
+          const value = rest[++i];
+          baselinePath ??= value;
+        } else if (arg === "--fail-on") {
+          const value = rest[++i];
+          severity ??= value;
+        } else if (arg === "--input") {
+          const value = rest[++i];
+          if (value) inputSarifPaths.push(value);
+        } else if (arg === "--ratchet") ratchet = true;
+        else if (arg === "--update-baseline") updateBaseline = true;
+        else if (arg === "--allow-plugins") allowCheckerPlugins = true;
       }
-      const out = await runCheckCommand({
-        cwd,
-        baselinePath,
-        failOnSeverity,
-        ratchet: rest.includes("--ratchet"),
-        updateBaseline: rest.includes("--update-baseline"),
-        inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
-      });
+      let out: RunCheckOutcome;
+      try {
+        out = await runCheckCommand({
+          cwd,
+          baselinePath: baselinePath ?? ".kolid/baseline.sarif",
+          failOnSeverity: severity === "error" || severity === "warning" ? severity : undefined,
+          ratchet,
+          updateBaseline,
+          allowPlugins: allowCheckerPlugins,
+          inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
+        });
+      } catch (error) {
+        return reportConfigError("check", error);
+      }
       if (out.stdout.length > 0) process.stdout.write(out.stdout);
       if (out.stderr.length > 0) process.stderr.write(out.stderr);
       return out.exitCode;
+    }
+    case "style": {
+      const { runStyleInitCommand, runStyleCheckCommand } = await import("./commands/style.js");
+      try {
+        if (rest[0] === "init") return runStyleInitCommand(cwd, { force: rest.includes("--force") });
+        if (rest[0] === "check") {
+          const severity = getFlagValue(rest, "--fail-on");
+          return await runStyleCheckCommand(cwd, {
+            baselinePath: getFlagValue(rest, "--baseline"),
+            failOnSeverity: severity === "error" || severity === "warning" ? severity : undefined,
+            ratchet: rest.includes("--ratchet"),
+            updateBaseline: rest.includes("--update-baseline"),
+          });
+        }
+        process.stderr.write("Usage: kolid style <init|check>\n");
+      } catch (error) {
+        if (error instanceof ConfigSafetyError) return reportConfigError("style", error);
+        process.stderr.write(`kolid style: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+      return 1;
+    }
+    case "plugin": {
+      const { runPluginCommand } = await import("./commands/plugin.js");
+      return runPluginCommand(rest, cwd);
     }
     case "baseline": {
       if (rest[0] === "merge") {
@@ -109,7 +162,7 @@ export async function runCli(
     }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, baseline, setup\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, style, plugin, baseline, setup\n`,
       );
       return 1;
   }

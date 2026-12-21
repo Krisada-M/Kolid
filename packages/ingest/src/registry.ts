@@ -19,16 +19,19 @@ export class LazyDomainRegistry {
   private readonly loaded = new Map<string, DomainProvider>();
 
   register(reg: LazyProviderRegistration): void {
+    if (this.registrations.some((existing) => existing.id === reg.id)) {
+      throw new Error(`Domain provider "${reg.id}" is already registered`);
+    }
     this.registrations.push(reg);
   }
 
   registerEager(provider: DomainProvider): void {
-    this.loaded.set(provider.id, provider);
-    this.registrations.push({
+    this.register({
       id: provider.id,
       canHandle: (p) => provider.canHandle(p),
       load: async () => provider,
     });
+    this.loaded.set(provider.id, provider);
   }
 
   getLoadedProviderIds(): string[] {

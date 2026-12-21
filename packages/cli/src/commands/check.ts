@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { resolve } from "node:path";
+import { readKolidConfig } from "@kolid/harness";
+import { CHECKER_TOOL_PREFIX, runCheckerPlugins } from "./checker-plugins.js";
 import {
+  buildCanonicalSarifLog,
   evaluateRatchet,
   parseSarifLog,
   readSarifFileIfExists,
@@ -21,7 +24,9 @@ export interface RunCheckOptions {
   failOnSeverity?: "error" | "warning" | undefined;
   ratchet: boolean;
   updateBaseline?: boolean | undefined;
+  allowPlugins?: boolean | undefined;
   inputSarifPaths?: readonly string[] | undefined;
+  /** Explicit tools run as given; when omitted, `sarif.tools` from kolid.json run only behind the trust gate. */
   tools?: readonly CheckToolConfig[] | undefined;
 }
 
@@ -84,37 +89,85 @@ function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
  */
 export async function runCheckCommand(options: RunCheckOptions): Promise<RunCheckOutcome> {
   const currentLogs: SarifLog[] = [];
+  const repoConfig = options.inputSarifPaths === undefined ? readKolidConfig(options.cwd) : undefined;
+  const allowPlugins = options.allowPlugins === true || process.env["KOLID_ALLOW_PLUGINS"] === "1";
 
   if (options.inputSarifPaths !== undefined && options.inputSarifPaths.length > 0) {
     for (const sarifPath of options.inputSarifPaths) {
       const raw = readFileSync(resolve(options.cwd, sarifPath), "utf8");
       currentLogs.push(parseSarifLog(raw));
     }
-  } else if (options.tools !== undefined) {
-    for (const tool of options.tools) {
+  } else {
+    const configured = repoConfig?.sarif?.tools?.filter((tool) => tool.enabled !== false) ?? [];
+    const tools = options.tools ?? (allowPlugins ? configured : []);
+    if (options.tools === undefined && !allowPlugins && configured.length > 0) {
+      // Repository-controlled shell commands share the plugin trust gate.
+      process.stderr.write(
+        `[kolid check] skipped ${configured.length} sarif.tools command(s) from kolid.json; ` +
+          "pass --allow-plugins or set KOLID_ALLOW_PLUGINS=1 in repositories you trust.\n",
+      );
+    }
+    for (const tool of tools) {
       if (tool.enabled === false) continue;
       currentLogs.push(runToolForSarif(tool, options.cwd));
     }
   }
 
+  const style = repoConfig?.style;
+  const checkers = allowPlugins ? repoConfig?.plugins?.filter((p) => p.type === "checker" && p.enabled !== false) : undefined;
+  if (style !== undefined || checkers?.length) {
+    const { auditProjectStyle, listProjectFiles } = await import("./style-auditor.js");
+    const files = listProjectFiles(options.cwd);
+    if (style !== undefined) currentLogs.push(auditProjectStyle(options.cwd, files, style));
+    if (checkers?.length) currentLogs.push(...await runCheckerPlugins(options.cwd, files, checkers));
+  }
+
+  if (options.inputSarifPaths !== undefined) return runCheckLogs(options, currentLogs);
+
+  const evaluated = new Set<string>();
+  for (const log of currentLogs) {
+    for (const run of log.runs) evaluated.add(toolName(run));
+  }
+  const checkerPrefixes = checkers?.map(({ id }) => `${CHECKER_TOOL_PREFIX}${encodeURIComponent(id)}/`);
+  return runCheckLogs(options, currentLogs, (name) =>
+    evaluated.has(name) || checkerPrefixes?.some((prefix) => name.startsWith(prefix)) === true,
+  );
+}
+
+function toolName(run: SarifLog["runs"][number]): string {
+  return run.tool.driver.name.trim() || "unknown-tool";
+}
+
+export async function runCheckLogs(
+  options: RunCheckOptions,
+  currentLogs: readonly SarifLog[],
+  includesTool?: (name: string) => boolean,
+): Promise<RunCheckOutcome> {
   const absBaseline = resolve(options.cwd, options.baselinePath);
   const baselineLog = await readSarifFileIfExists(absBaseline);
+  const scopedBaseline = includesTool === undefined || baselineLog === undefined
+    ? baselineLog
+    : { ...baselineLog, runs: baselineLog.runs.filter((run) => includesTool(toolName(run))) };
+  const writeBaseline = (log: SarifLog) => {
+    if (includesTool === undefined || baselineLog === undefined) return writeSarifFileAtomic(absBaseline, log);
+    const untouched = baselineLog.runs.filter((run) => !includesTool(toolName(run)));
+    return writeSarifFileAtomic(absBaseline, { ...log, runs: [...untouched, ...log.runs] });
+  };
 
-  const summary = evaluateRatchet(currentLogs, baselineLog, {
+  const summary = evaluateRatchet(currentLogs, scopedBaseline, {
     failOnSeverity: options.failOnSeverity,
     sourceResolver: createSourceResolver(options.cwd),
   });
 
   // One-Way Ratchet auto-shrinks baseline when legacy findings disappear
   if (options.ratchet && baselineLog !== undefined && summary.baselineChanged) {
-    await writeSarifFileAtomic(absBaseline, summary.nextBaseline);
+    await writeBaseline(summary.nextBaseline);
   } else if (options.updateBaseline === true) {
     const allCurrent = [
       ...summary.unchangedFindings,
       ...summary.newFindings,
     ];
-    const { buildCanonicalSarifLog } = await import("@kolid/sarif");
-    await writeSarifFileAtomic(absBaseline, buildCanonicalSarifLog(allCurrent));
+    await writeBaseline(buildCanonicalSarifLog(allCurrent));
   }
 
   const stdoutLines: string[] = [

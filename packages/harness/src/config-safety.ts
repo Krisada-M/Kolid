@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isValidRelativeRepoModulePath } from "@kolid/kernel/path-safety";
 
 export class ConfigSafetyError extends Error {
   constructor(message: string) {
@@ -12,6 +13,30 @@ export interface KolidSarifTool {
   name: string;
   command: string;
   enabled?: boolean;
+}
+
+export interface KolidStyleConfig {
+  preset?: "matt-result-clean" | "strict-ts" | "functional" | "custom" | undefined;
+  naming?: {
+    files?: "camelCase" | "kebab-case" | "snake_case" | "any" | undefined;
+  } | undefined;
+  exports?: {
+    forbidDefaultExport?: boolean | undefined;
+    allowDefaultExportGlobs?: string[] | undefined;
+  } | undefined;
+  constraints?: {
+    forbidAny?: boolean | undefined;
+    preferNodeProtocol?: boolean | undefined;
+    noConsoleLog?: boolean | undefined;
+    maxFileLines?: number | undefined;
+  } | undefined;
+}
+
+export interface KolidPluginConfig {
+  id: string;
+  type: "domain" | "checker";
+  module: string;
+  enabled?: boolean | undefined;
 }
 
 export interface KolidConfig {
@@ -28,8 +53,11 @@ export interface KolidConfig {
     rust?: boolean;
     sql?: boolean;
     json?: boolean;
+    go?: boolean;
   };
   protectedPaths?: string[];
+  style?: KolidStyleConfig;
+  plugins?: KolidPluginConfig[];
   sarif?: {
     baselinePath?: string;
     failOnSeverity?: "error" | "warning";
@@ -42,12 +70,17 @@ export interface KolidConfig {
   };
 }
 
-const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks"]);
+const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins"]);
+const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
-const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json"]);
+const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go"]);
 const SARIF_KEYS = new Set(["baselinePath", "failOnSeverity", "tools"]);
 const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
+const STYLE_KEYS = new Set(["preset", "naming", "exports", "constraints"]);
+const STYLE_NAMING_KEYS = new Set(["files"]);
+const STYLE_EXPORT_KEYS = new Set(["forbidDefaultExport", "allowDefaultExportGlobs"]);
+const STYLE_CONSTRAINT_KEYS = new Set(["forbidAny", "preferNodeProtocol", "noConsoleLog", "maxFileLines"]);
 
 const MERGE_CONFLICT_LINE = /^(<{7}(?: |$)|={7}$|>{7}(?: |$))/m;
 
@@ -124,6 +157,106 @@ export function validateKolidConfig(
   if (raw.protectedPaths !== undefined) {
     if (!Array.isArray(raw.protectedPaths) || !raw.protectedPaths.every((p) => typeof p === "string")) {
       errors.push('"protectedPaths" must be an array of strings');
+    }
+  }
+
+  if (raw.style !== undefined) {
+    if (!isPlainObject(raw.style)) {
+      errors.push('"style" must be an object');
+    } else {
+      rejectUnknownKeys(raw.style, STYLE_KEYS, "style.", errors);
+      if (
+        raw.style.preset !== undefined &&
+        raw.style.preset !== "matt-result-clean" &&
+        raw.style.preset !== "strict-ts" &&
+        raw.style.preset !== "functional" &&
+        raw.style.preset !== "custom"
+      ) {
+        errors.push('"style.preset" must be "matt-result-clean", "strict-ts", "functional", or "custom"');
+      }
+
+      if (raw.style.naming !== undefined) {
+        if (!isPlainObject(raw.style.naming)) {
+          errors.push('"style.naming" must be an object');
+        } else {
+          rejectUnknownKeys(raw.style.naming, STYLE_NAMING_KEYS, "style.naming.", errors);
+          if (
+            raw.style.naming.files !== undefined &&
+            raw.style.naming.files !== "camelCase" &&
+            raw.style.naming.files !== "kebab-case" &&
+            raw.style.naming.files !== "snake_case" &&
+            raw.style.naming.files !== "any"
+          ) {
+            errors.push('"style.naming.files" must be "camelCase", "kebab-case", "snake_case", or "any"');
+          }
+        }
+      }
+
+      if (raw.style.exports !== undefined) {
+        if (!isPlainObject(raw.style.exports)) {
+          errors.push('"style.exports" must be an object');
+        } else {
+          rejectUnknownKeys(raw.style.exports, STYLE_EXPORT_KEYS, "style.exports.", errors);
+          if (raw.style.exports.forbidDefaultExport !== undefined && typeof raw.style.exports.forbidDefaultExport !== "boolean") {
+            errors.push('"style.exports.forbidDefaultExport" must be a boolean');
+          }
+          if (
+            raw.style.exports.allowDefaultExportGlobs !== undefined &&
+            (!Array.isArray(raw.style.exports.allowDefaultExportGlobs) ||
+              !raw.style.exports.allowDefaultExportGlobs.every((glob) => typeof glob === "string"))
+          ) {
+            errors.push('"style.exports.allowDefaultExportGlobs" must be an array of strings');
+          }
+        }
+      }
+
+      if (raw.style.constraints !== undefined) {
+        if (!isPlainObject(raw.style.constraints)) {
+          errors.push('"style.constraints" must be an object');
+        } else {
+          rejectUnknownKeys(raw.style.constraints, STYLE_CONSTRAINT_KEYS, "style.constraints.", errors);
+          for (const key of ["forbidAny", "preferNodeProtocol", "noConsoleLog"] as const) {
+            if (raw.style.constraints[key] !== undefined && typeof raw.style.constraints[key] !== "boolean") {
+              errors.push(`"style.constraints.${key}" must be a boolean`);
+            }
+          }
+          if (raw.style.constraints.maxFileLines !== undefined && !isIntInRange(raw.style.constraints.maxFileLines, 20, 5000)) {
+            errors.push('"style.constraints.maxFileLines" must be an integer between 20 and 5000');
+          }
+        }
+      }
+    }
+  }
+
+  if (raw.plugins !== undefined) {
+    if (!Array.isArray(raw.plugins)) {
+      errors.push('"plugins" must be an array');
+    } else {
+      const ids = new Set<string>();
+      raw.plugins.forEach((plugin, index) => {
+        const prefix = `plugins[${index}]`;
+        if (!isPlainObject(plugin)) {
+          errors.push(`"${prefix}" must be an object`);
+          return;
+        }
+        rejectUnknownKeys(plugin, PLUGIN_KEYS, `${prefix}.`, errors);
+        if (typeof plugin.id !== "string" || plugin.id.trim().length === 0) {
+          errors.push(`"${prefix}.id" must be a non-empty string`);
+        } else if (ids.has(plugin.id)) {
+          errors.push(`Duplicate plugin id at "${prefix}.id"`);
+        } else {
+          ids.add(plugin.id);
+        }
+        if (plugin.type !== "domain" && plugin.type !== "checker") {
+          errors.push(`"${prefix}.type" must be "domain" or "checker"`);
+        }
+        if (typeof plugin.module !== "string" || !isValidRelativeRepoModulePath(plugin.module)) {
+          errors.push(`"${prefix}.module" must be a relative path inside the repository`);
+        }
+        if (plugin.enabled !== undefined && typeof plugin.enabled !== "boolean") {
+          errors.push(`"${prefix}.enabled" must be a boolean`);
+        }
+      });
     }
   }
 
@@ -208,7 +341,7 @@ export function assertNotSymlink(filePath: string): fs.Stats | null {
 
 export function readSafeJsonObject(
   filePath: string,
-): { exists: false } | { exists: true; data: Record<string, unknown> } {
+): { exists: false } | { exists: true; data: Record<string, unknown>; source: string } {
   const stat = assertNotSymlink(filePath);
   if (!stat) return { exists: false };
 
@@ -224,16 +357,24 @@ export function readSafeJsonObject(
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new ConfigSafetyError(`Invalid JSON in ${filePath}: ${detail}`);
+  } catch {
+    throw new ConfigSafetyError(`Invalid JSON in ${filePath}`);
   }
 
   if (!isPlainObject(parsed)) {
     throw new ConfigSafetyError(`Expected top-level JSON object in ${filePath}`);
   }
 
-  return { exists: true, data: parsed };
+  return { exists: true, data: parsed, source: raw };
+}
+
+export function readKolidConfig(cwd: string): KolidConfig | undefined {
+  const filePath = path.join(cwd, "kolid.json");
+  const raw = readSafeJsonObject(filePath);
+  if (!raw.exists) return undefined;
+  const validation = validateKolidConfig(raw.data);
+  if (!validation.valid) throw new ConfigSafetyError(`Invalid ${filePath}: ${validation.errors.join("; ")}`);
+  return validation.config;
 }
 
 export function writeFileAtomic(filePath: string, content: string): void {
@@ -276,6 +417,23 @@ export function writeFileAtomic(filePath: string, content: string): void {
     }
     throw err;
   }
+}
+
+export function buildDefaultStyleConfig(): KolidStyleConfig {
+  return {
+    preset: "matt-result-clean",
+    naming: { files: "camelCase" },
+    exports: {
+      forbidDefaultExport: true,
+      allowDefaultExportGlobs: ["**/page.*", "**/layout.*", "**/route.*", "**/*.config.*"],
+    },
+    constraints: {
+      forbidAny: true,
+      preferNodeProtocol: true,
+      noConsoleLog: true,
+      maxFileLines: 500,
+    },
+  };
 }
 
 export function buildDefaultKolidConfig(): KolidConfig {
