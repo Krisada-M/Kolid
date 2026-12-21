@@ -40,4 +40,5 @@ ZIP นี้ (`kolid-v1.zip`) รวมเอกสารครบชุด + �
 - `packages/harness/src/index.ts`: เพิ่ม export จาก `./user-prompt-hook.js`, `./learnings.js`, และ `./git-merge-setup.js`
 - `packages/cli/src/commands/query-cmds.ts`: รองรับทั้ง `kolid mcp` (stdio) และสามารถเพิ่ม `--http [port]` เรียก `startStatelessMcpHttpServer` จาก `@kolid/mcp` เพื่อแชร์ 1 server ข้าม `/swarm` worktrees
 - `skills/kolid/SKILL.md`: พร้อมติดตั้งให้ Claude Code / `pstack` ใช้งานแบบ Progressive Disclosure
-- `.github/workflows/kolid-gate.yml`: CI workflow รัน `typecheck + test + test:invariants` อัตโนมัติ
+- `.github/workflows/ci.yml`: CI runs `typecheck`, tests, and invariants.
+- `.github/workflows/release.yml`: verifies, packs, and publishes tagged npm releases.

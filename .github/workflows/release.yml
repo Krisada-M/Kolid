@@ -1,0 +1,130 @@
+name: npm Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Verify the package without publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Krisada-M/Kolid'
+    runs-on: ubuntu-latest
+    environment: npm-release
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+
+      - name: Verify release tag
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [[ "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "Release tag must match package.json version (v$version)." >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Check publish prerequisites
+        if: env.DRY_RUN != 'true'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo 'NPM_TOKEN is required in the npm-release environment.' >&2
+            exit 1
+          fi
+          if [[ "$REPOSITORY_PRIVATE" != 'false' ]]; then
+            echo 'npm provenance requires a public source repository.' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' && "$GITHUB_REF" != 'refs/heads/main' ]]; then
+            echo 'Manual publishing is only allowed from main.' >&2
+            exit 1
+          fi
+
+      - run: pnpm install --frozen-lockfile
+      - name: Build and verify
+        run: pnpm run build && pnpm typecheck && pnpm test && pnpm test:invariants && pnpm build:npm
+
+      - name: Pack and smoke-test the npm tarball
+        id: pack
+        shell: bash
+        run: |
+          pack_dir="$(mktemp -d /tmp/kolid-pack.XXXXXX)"
+          smoke_dir="$(mktemp -d /tmp/kolid-smoke.XXXXXX)"
+          trap 'rm -rf -- "$pack_dir" "$smoke_dir"' EXIT
+          npm pack --ignore-scripts --pack-destination "$pack_dir"
+          tarballs=("$pack_dir"/*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 || ! -f "${tarballs[0]}" ]]; then
+            echo 'Expected exactly one npm tarball.' >&2
+            exit 1
+          fi
+          tarball="${tarballs[0]}"
+          tar -tzf "$tarball" > "$pack_dir/files"
+          while IFS= read -r file; do
+            case "$file" in
+              package/package.json|package/README.md|package/LICENSE|package/kolid.schema.json|package/dist/npm/*|package/skills/*) ;;
+              *) echo "Unexpected tarball entry: $file" >&2; exit 1 ;;
+            esac
+          done < "$pack_dir/files"
+
+          npm install --offline --ignore-scripts --no-save --prefix "$smoke_dir" "$tarball"
+          mkdir "$smoke_dir/home" "$smoke_dir/project"
+          export HOME="$smoke_dir/home"
+          cd "$smoke_dir/project"
+          kolid="$smoke_dir/node_modules/.bin/kolid"
+          sync_output="$("$kolid" plugin sync --target all --scope global --dry-run)"
+          printf '%s\n' "$sync_output"
+          for target in omp agy; do
+            if [[ $(grep -Fc "[dry-run] $target skill -> " <<< "$sync_output") -ne 5 ]]; then
+              echo "Expected five bundled skills for $target." >&2
+              exit 1
+            fi
+          done
+          printf 'export const answer = 42;\n' > sample.ts
+          "$kolid" style init
+          "$kolid" style check
+
+          artifact="$RUNNER_TEMP/${tarball##*/}"
+          mv -- "$tarball" "$artifact"
+          printf 'tarball=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to npm
+        if: env.DRY_RUN != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish --provenance --access public --ignore-scripts "$TARBALL"
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: gh release create "${GITHUB_REF_NAME}" "$TARBALL" --verify-tag --generate-notes

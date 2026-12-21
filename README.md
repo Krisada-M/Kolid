@@ -8,13 +8,14 @@
 
 ## ติดตั้ง (Global CLI)
 
-Install the prebuilt package from GitHub Packages. Your GitHub account needs package access
-and a classic personal access token with `read:packages` for the `npm login` prompt.
+After the first public npm release, install the prebuilt package from npmjs.com:
 
 ```bash
-npm login --scope=@krisada-m --registry=https://npm.pkg.github.com --auth-type=legacy
 npm install -g @krisada-m/kolid
 ```
+
+If you previously installed from GitHub Packages, remove the old `@krisada-m` registry
+mapping from your npm configuration before installing from npmjs.com.
 
 To install from Git source instead (npm 12+):
 
@@ -149,15 +150,19 @@ pnpm build:npm      # bundle code-split ESM ลง dist/npm/ (zero non-builtin d
 pnpm pack:npm       # creates krisada-m-kolid-<version>.tgz
 ```
 
-The [release workflow](.github/workflows/kolid-gate.yml) runs typecheck, tests, invariants,
-and an install smoke test. `pnpm test` runs the PreToolUse startup benchmark on the npm
-bundle after the functional tests, so their load does not affect its 40 ms p95 budget.
-To release, set `package.json` to the release version, merge
-to `main`, then push a matching stable tag (for example, `v0.1.6`) on that commit.
-After verification, CI attaches the tarball to a GitHub Release and publishes the same
-tarball to GitHub Packages using `GITHUB_TOKEN`. No npm publishing secret is required.
-If `@krisada-m/kolid` already exists, grant this repository write access under its
-package settings.
+[CI](.github/workflows/ci.yml) checks `main` and pull requests. `pnpm test` benchmarks
+PreToolUse on the npm bundle after functional tests, with a 40 ms p95 budget.
+
+The [npm release workflow](.github/workflows/release.yml) verifies and smoke-tests the
+tarball before publishing it. Run it manually with **dry_run** enabled to test without
+publishing. For a tagged release, set `package.json` to a new version, merge to `main`,
+then push the matching tag. CI publishes to npmjs.com and attaches the tarball to the
+GitHub Release.
+
+Live releases require a [public source repository for npm provenance](https://docs.npmjs.com/generating-provenance-statements/#prerequisites)
+and an `npm-release` GitHub environment with an `NPM_TOKEN` secret. Use a granular
+npm token with publish access to `@krisada-m/kolid` and permission to bypass 2FA for CI.
+Restrict the environment to `main` and release tags, and configure reviewers where available.
 
 ## สารบัญเอกสาร
 
