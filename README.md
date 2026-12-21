@@ -136,6 +136,19 @@ kolid hook post-tool                                     # deprecated: does noth
 kolid hook worktree-remove [cacheRoot] <worktreeHash>    # ลบ delta.db ของ worktree ที่ปิดแล้ว
 ```
 
+#### `pre-tool` is a guardrail, not a sandbox
+
+It reads the command line before it runs, to stop an agent from editing protected paths by mistake. It does not contain a process that wants to get around it. Use OS permissions, containers or branch protection for that.
+
+It follows literal `cd`, `git -C`, `env -C`, existing symlinks, recursive deletes and moves of a parent directory, `find -delete` / `-exec`, and `xargs` (blocked when the file names arrive at run time).
+
+It does not see writes made by:
+
+- interpreters and programs (`python -c`, `node -e`, `make`, scripts, git hooks)
+- `eval`, variables and command substitution used as file names (`F=.env; rm $F`), and shell globs that reach hidden paths
+- commands it does not model (`rsync`, `tar`, `git clean`, `git checkout .`, editors)
+- deleting a directory that only contains names protected at any depth (`rm -rf config` with `config/.env` inside)
+
 - **Agent Skill:** `skills/kolid/SKILL.md`
 - **Learnings (Synthetic Scars):** บันทึกบทเรียนที่ `.kolid/learnings/*.md` ด้วยฟิลด์ `touches:`, `Wound:`, `Trap:`, `Reflex:`
 

@@ -265,6 +265,69 @@ describe("kolid hook pre-tool", () => {
     }
   });
 
+  it("blocks parent deletion, `>&`, find, xargs and symlinks that reach a protected path", (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "kolid-hook-reach-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(path.join(root, ".git"));
+    mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+    symlinkSync(".github/workflows", path.join(root, "wf"));
+    symlinkSync(".env", path.join(root, "dangling"));
+    const run = (command: string) => runPreToolHook({ tool_name: "Bash", tool_input: { command }, cwd: root }, root);
+
+    for (const command of [
+      "rm -rf .github",
+      "rm -r .claude",
+      "rm -rf ./.kolid",
+      "rm -rf .",
+      `rm -rf ${path.dirname(root)}`,
+      "mv .github /tmp/gh",
+      "mv evil.yml .github/workflows",
+      "chmod -R 000 .github",
+      "git rm -r .github",
+      "cd .github && rm -rf workflows",
+      "echo x >& .env",
+      "echo x >&.env",
+      "find . -delete",
+      "find .github -name '*.yml' -delete",
+      "find -L . -type f -exec rm {} \\;",
+      "find . -exec sed -i s/a/b/ {} +",
+      "find src -fprint .env",
+      "echo .env | xargs rm",
+      "ls | xargs -0 rm -f",
+      "cat list | xargs -I{} mv {} /tmp/",
+      "git ls-files | xargs -n 1 sed -i s/a/b/",
+      "ls | xargs -I{} sh -c 'rm {}'",
+      "echo x > wf/ci.yml",
+      "echo x > dangling",
+      "rm -rf wf/",
+      "ln -s .github/workflows other && echo x > other/ci.yml",
+      "ln -s ../.env config/env",
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 2, `Expected block: ${command} (${res.stderr})`);
+    }
+    const edit = runPreToolHook({ tool_name: "Edit", tool_input: { file_path: "wf/ci.yml" }, cwd: root }, root);
+    assert.equal(edit.status, 2, edit.stderr);
+
+    for (const command of [
+      "rm -rf src node_modules",
+      "rm -rf .github/ISSUE_TEMPLATE",
+      "rm .github",
+      "rm -rf /tmp/kolid-scratch",
+      "find src -name '*.bak' -delete",
+      "find . -name '*.ts'",
+      "find . -exec grep -l foo {} +",
+      "ls | xargs grep foo",
+      "cat list | xargs -I{} cp {} /tmp/backup/",
+      "echo x 2>&1 >/dev/null",
+      "echo hi >&2",
+      "ln -s src/a.ts b.ts",
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 0, `Expected allow: ${command} (${res.stderr})`);
+    }
+  });
+
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
     const cwd = mkdtempSync(path.join(tmpdir(), "kolid-hook-config-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));

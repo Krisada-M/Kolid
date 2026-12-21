@@ -4,6 +4,9 @@ import path from "node:path";
 import type { HookDecision } from "@kolid/kernel";
 import { tokenizeShellCommand, type ShellSegment } from "./shell-tokenizer.js";
 
+// A guardrail against mistaken edits, not a sandbox: it reads the command line and cannot
+// contain a process that writes by other means. The README lists what it does not see.
+
 export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ".env",
   ".env.*",
@@ -23,6 +26,8 @@ const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh"]);
 const SHELL_KEYWORDS = new Set(["{", "!", "if", "then", "elif", "else", "while", "until", "do"]);
 /** Past this many candidate directories the working directory counts as unknown. */
 const MAX_CWD_CANDIDATES = 16;
+/** Stands for a file name that only arrives at run time, through `xargs` or `find -exec`. */
+const UNKNOWN_INPUT = "\u0001input";
 
 const ALL_ARG_MUTATORS = new Set([
   "rm",
@@ -112,7 +117,11 @@ export function matchesProtectedPath(
 ): string | null {
   if (!rawPath || rawPath.startsWith("-")) return null;
   const full = resolveFromCwd(rawPath, cwd);
-  const relatives = roots.map((root) => path.posix.relative(toPosix(root), full));
+  // `full` is already normalized: inside a root, slicing gives the same answer far cheaper.
+  const relatives = roots.map((root) => {
+    const prefix = `${toPosix(root)}/`;
+    return full.startsWith(prefix) ? full.slice(prefix.length) : path.posix.relative(prefix, full);
+  });
   const base = path.posix.basename(full);
 
   for (const pattern of patterns) {
@@ -129,6 +138,60 @@ export function matchesProtectedPath(
     }
   }
 
+  return null;
+}
+
+/**
+ * Follows symlinks, including ones that dangle. Each prefix is looked at once, and nothing
+ * below a missing one: a command can name hundreds of paths that do not exist yet.
+ */
+function symlinkResolver(): (file: string) => string {
+  const seen = new Map<string, { real: string; exists: boolean }>();
+  const visit = (file: string, hops: number): { real: string; exists: boolean } => {
+    const cached = seen.get(file);
+    if (cached !== undefined) return cached;
+    const parent = path.dirname(file);
+    let result = { real: file, exists: true };
+    if (parent !== file) {
+      const above = visit(parent, hops);
+      const real = `${above.real === "/" ? "" : above.real}/${path.basename(file)}`;
+      let stat: fs.Stats | undefined;
+      try {
+        if (above.exists) stat = fs.lstatSync(real, { throwIfNoEntry: false });
+      } catch {
+        stat = undefined; // e.g. a path below a regular file
+      }
+      result = stat?.isSymbolicLink() === true && hops < 8
+        ? visit(path.resolve(above.real, fs.readlinkSync(real)), hops + 1)
+        : { real, exists: stat !== undefined };
+    }
+    seen.set(file, result);
+    return result;
+  };
+  return (file) => visit(file, 0).real;
+}
+
+/**
+ * The rule protecting something under `dir`. Only rules anchored at a root count: names protected
+ * at any depth (`.env`, `**\/x`) would need a walk of the tree.
+ */
+function containsProtectedPath(dir: string, patterns: readonly string[], roots: readonly string[]): string | null {
+  for (const root of roots) {
+    const fromDir = path.posix.relative(dir, toPosix(root));
+    // `dir` is the root itself or above it, so it holds every protected path.
+    if (fromDir === "" || !(fromDir === ".." || fromDir.startsWith("../"))) return patterns[0] ?? null;
+    const parts = path.posix.relative(toPosix(root), dir).split("/");
+    if (parts[0] === "..") continue;
+    for (const pattern of patterns) {
+      const segments = toPosix(pattern).replace(/^\.\//, "").split("/");
+      if (segments.length < 2 || segments[0] === "**") continue;
+      for (let i = 0; i < segments.length; i++) {
+        if (segments[i] === "**") return pattern;
+        if (i === parts.length) return pattern;
+        if (!globToRegExp(segments[i]!).test(parts[i]!)) break;
+      }
+    }
+  }
   return null;
 }
 
@@ -285,11 +348,17 @@ function hasInPlaceFlag(cmd: string, args: readonly string[]): boolean {
   return false;
 }
 
+/** A word a command writes to; `tree` when everything beneath it is affected too. */
+interface Written {
+  readonly word: string;
+  readonly tree?: boolean;
+}
+
 function isDirectoryDestination(dest: string, cwds: readonly string[]): boolean {
   if (toPosix(dest).endsWith("/")) return true;
   return cwds.some((cwd) => {
     try {
-      return fs.statSync(path.resolve(cwd, dest)).isDirectory();
+      return fs.statSync(path.resolve(cwd, dest), { throwIfNoEntry: false })?.isDirectory() === true;
     } catch {
       return false;
     }
@@ -355,12 +424,19 @@ export interface MutationTarget {
   readonly raw: string;
   /** Every path it may resolve to; empty when that cannot be known statically. */
   readonly paths: readonly string[];
+  /** Deleting, moving or re-permissioning it also affects everything beneath it. */
+  readonly tree?: boolean;
+  /** Why `paths` is empty. */
+  readonly unknown?: "dynamic-cd" | "piped-input";
 }
 
-function resolveTarget(raw: string, cwd: ShellCwd): MutationTarget {
+function resolveTarget({ word: raw, tree = false }: Written, cwd: ShellCwd): MutationTarget {
+  if (raw.startsWith(UNKNOWN_INPUT)) return { raw: "<input>", paths: [], unknown: "piped-input" };
   const word = expandHome(toPosix(raw.trim()));
-  if (word.startsWith("/")) return { raw, paths: [path.posix.normalize(word)] };
-  return { raw, paths: cwd.dynamic ? [] : cwd.dirs.map((dir) => path.posix.join(dir, word)) };
+  const shown = raw.replaceAll(UNKNOWN_INPUT, "<input>");
+  if (word.startsWith("/")) return { raw: shown, paths: [path.posix.normalize(word)], tree };
+  if (cwd.dynamic) return { raw: shown, paths: [], unknown: "dynamic-cd" };
+  return { raw: shown, paths: cwd.dirs.map((dir) => path.posix.join(dir, word)), tree };
 }
 
 function collectScriptTargets(script: string, start: CwdState, depth: number, out: MutationTarget[]): void {
@@ -385,26 +461,85 @@ function collectScriptTargets(script: string, start: CwdState, depth: number, ou
 
 function collectSegmentTargets(segment: ShellSegment, depth: number, state: CwdState, targets: MutationTarget[]): void {
   const cwd = state.now;
-  const out: string[] = [];
-  // Always include write redirections (>, >>, >|, &>, 2>, etc.)
-  for (const redir of segment.redirections) {
-    if (redir.isWrite && redir.target !== "") {
-      out.push(redir.target);
-    }
-  }
-
   // The shell applies redirections in its own directory, before any wrapper or command changes it.
-  targets.push(...out.map((raw) => resolveTarget(raw, cwd)));
+  for (const redir of segment.redirections) {
+    if (redir.isWrite && redir.target !== "") targets.push(resolveTarget({ word: redir.target }, cwd));
+  }
 
   const stripped = stripWrapperCommands(segment.argv);
   const cmd = commandBasename(stripped.argv[0] ?? "");
-  let args: readonly string[] = stripped.argv.slice(1);
-
   if (cmd === "cd" || cmd === "pushd" || cmd === "popd") {
-    changeDirectory(state, segment.operator, literalCdTarget(cmd, args));
+    changeDirectory(state, segment.operator, literalCdTarget(cmd, stripped.argv.slice(1)));
     return;
   }
+  collectCommandTargets(segment.argv, cwd, depth, targets);
+}
 
+/** The command `xargs` runs, with the names it reads from stdin in place. */
+function xargsCommand(args: readonly string[]): string[] {
+  const withValue = /^(-[nPLdaEs]|--(max-args|max-procs|max-lines|max-chars|delimiter|arg-file|eof))$/;
+  let placeholder: string | undefined;
+  let idx = 0;
+  while (idx < args.length && args[idx]!.startsWith("-") && args[idx] !== "-") {
+    const arg = args[idx]!;
+    if (arg === "--") {
+      idx++;
+      break;
+    }
+    const replace = /^(?:-[0rtxpo]*I|-i|--replace=?)(.*)$/.exec(arg);
+    if (replace !== null) {
+      const separate = replace[1] === "" && arg.endsWith("I");
+      placeholder = separate ? args[idx + 1] : replace[1] || "{}";
+      idx += separate ? 2 : 1;
+      continue;
+    }
+    idx += withValue.test(arg) ? 2 : 1;
+  }
+  const command = args.slice(idx);
+  if (command.length === 0) return [];
+  return placeholder ? command.map((word) => word.replaceAll(placeholder, UNKNOWN_INPUT)) : [...command, UNKNOWN_INPUT];
+}
+
+/** `find` changes what is under its starting points through `-delete` and `-exec`. */
+function collectFindTargets(args: readonly string[], cwd: ShellCwd, depth: number, targets: MutationTarget[]): void {
+  let first = 0;
+  while (first < args.length && /^-([HLP]|O\d*|D.*)$/.test(args[first]!)) first++;
+  let expression = first;
+  while (expression < args.length && !/^(-|\(|\)$|!$|,$)/.test(args[expression]!)) expression++;
+  const starts = expression > first ? args.slice(first, expression) : ["."];
+
+  let mutatesMatches = false;
+  for (let i = expression; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "-delete") mutatesMatches = true;
+    if (/^-f(print0?|ls|printf)$/.test(arg) && args[i + 1] !== undefined) {
+      targets.push(resolveTarget({ word: args[i + 1]! }, cwd));
+    }
+    if (/^-(exec|execdir|ok|okdir)$/.test(arg)) {
+      let end = i + 1;
+      while (end < args.length && args[end] !== ";" && args[end] !== "+") end++;
+      const found: MutationTarget[] = [];
+      const command = args.slice(i + 1, end).map((word) => word.replaceAll("{}", UNKNOWN_INPUT));
+      collectCommandTargets(command, cwd, depth + 1, found);
+      for (const target of found) {
+        if (target.unknown === "piped-input") mutatesMatches = true;
+        else targets.push(target);
+      }
+      i = end;
+    }
+  }
+  if (mutatesMatches) targets.push(...starts.map((word) => resolveTarget({ word, tree: true }, cwd)));
+}
+
+function collectCommandTargets(
+  argv: readonly string[],
+  cwd: ShellCwd,
+  depth: number,
+  targets: MutationTarget[],
+): void {
+  const stripped = stripWrapperCommands(argv);
+  const cmd = commandBasename(stripped.argv[0] ?? "");
+  let args: readonly string[] = stripped.argv.slice(1);
   let chdirs = stripped.chdirs;
   let workTree: string | undefined;
   if (cmd === "git") {
@@ -417,59 +552,70 @@ function collectSegmentTargets(segment: ShellSegment, depth: number, state: CwdS
   // Pathspecs are relative to the work tree when the command runs outside it.
   if (workTree !== undefined) inner = unionCwd(inner, moveTo(inner, literalDir(workTree)));
 
-  // Unwrap nested shells (sh -c, bash -c, ...)
-  if (SHELL_INTERPRETERS.has(cmd) && depth < MAX_SHELL_UNWRAP_DEPTH) {
-    const nested = extractShellScriptArg(args);
-    if (nested) collectScriptTargets(nested, { now: inner, failed: inner }, depth + 1, targets);
-    return;
+  if (depth < MAX_SHELL_UNWRAP_DEPTH) {
+    // Unwrap nested shells (sh -c, bash -c, ...)
+    if (SHELL_INTERPRETERS.has(cmd)) {
+      const nested = extractShellScriptArg(args);
+      if (nested) collectScriptTargets(nested, { now: inner, failed: inner }, depth + 1, targets);
+      return;
+    }
+    if (cmd === "xargs") return collectCommandTargets(xargsCommand(args), inner, depth + 1, targets);
+    if (cmd === "find") return collectFindTargets(args, inner, depth, targets);
   }
-  const written: string[] = [];
+  const written: Written[] = [];
   collectMutatorTargets(cmd, args, inner.dirs, written);
-  targets.push(...written.filter((raw) => raw !== "").map((raw) => resolveTarget(raw, inner)));
+  targets.push(...written.filter(({ word }) => word !== "").map((entry) => resolveTarget(entry, inner)));
+}
+
+/** Where `cp`, `mv`, `ln` and `install` write, plus the sources they read or move. */
+function destinationArgs(args: readonly string[], cwds: readonly string[]): { sources: string[]; written: string[] } {
+  const targetDir = extractTargetDirFlag(args);
+  const pos = positionalArgs(args, new Set(["-t", "--target-directory", "-S", "--suffix", "-m", "-o", "-g"]));
+  if (targetDir === null && pos.length < 2) return { sources: pos, written: [] };
+  const dest = targetDir ?? pos.at(-1)!;
+  const sources = targetDir === null ? pos.slice(0, -1) : pos;
+  const written = [dest];
+  // Record combined dest/basename(src) so e.g. `cp foo .github/workflows` is caught
+  if (targetDir !== null || sources.length > 1 || isDirectoryDestination(dest, cwds)) {
+    written.push(...sources.map((src) => path.posix.join(toPosix(dest), commandBasename(src))));
+  }
+  return { sources, written };
 }
 
 /** Appends the words `cmd` writes to, as written. */
-function collectMutatorTargets(cmd: string, args: readonly string[], cwds: readonly string[], out: string[]): void {
+function collectMutatorTargets(cmd: string, args: readonly string[], cwds: readonly string[], out: Written[]): void {
+  const push = (words: readonly string[], tree = false): void => {
+    out.push(...words.map((word) => ({ word, tree })));
+  };
+
   if (ALL_ARG_MUTATORS.has(cmd)) {
-    out.push(...positionalArgs(args, new Set(["-s", "-m", "-o", "-g"])));
+    const recursiveFlag = cmd === "rm" ? /^(-[A-Za-z]*[rR]|--recursive$)/ : /^(-[A-Za-z]*R|--recursive$)/;
+    push(positionalArgs(args, new Set(["-s", "-m", "-o", "-g"])), args.some((arg) => recursiveFlag.test(arg)));
     return;
   }
 
   if (MOVE_MUTATORS.has(cmd)) {
-    const targetDir = extractTargetDirFlag(args);
-    const pos = positionalArgs(args, new Set(["-t", "--target-directory", "-S", "--suffix"]));
-    out.push(...pos);
-    if (targetDir) out.push(targetDir);
+    const { sources, written } = destinationArgs(args, cwds);
+    push(sources, true);
+    push(written);
     return;
   }
 
   if (DEST_MUTATORS.has(cmd)) {
-    const targetDir = extractTargetDirFlag(args);
-    const pos = positionalArgs(args, new Set(["-t", "--target-directory", "-S", "--suffix", "-m", "-o", "-g"]));
-    if (targetDir) {
-      out.push(targetDir);
-      // Record combined targetDir/basename(src) so e.g. `cp foo .github/workflows` is caught
-      for (const src of pos) {
-        out.push(path.posix.join(toPosix(targetDir), commandBasename(src)));
-      }
-    } else if (pos.length >= 2) {
-      const dest = pos[pos.length - 1]!;
-      out.push(dest);
-      if (pos.length > 2 || isDirectoryDestination(dest, cwds)) {
-        for (const src of pos.slice(0, -1)) {
-          out.push(path.posix.join(toPosix(dest), commandBasename(src)));
-        }
-      }
+    const { sources, written } = destinationArgs(args, cwds);
+    push(written);
+    // A link is a second name to write through, possibly later in this same command. A relative
+    // symlink target is relative to the link's directory, a hard link's to the current one.
+    if (cmd === "ln") {
+      const linkDir = path.posix.dirname(toPosix(written[0] ?? "."));
+      push(sources, true);
+      push(sources.filter((src) => !src.startsWith("/")).map((src) => path.posix.join(linkDir, src)), true);
     }
     return;
   }
 
   if (cmd === "dd") {
-    for (const arg of args) {
-      if (arg.startsWith("of=")) {
-        out.push(arg.slice(3));
-      }
-    }
+    push(args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)));
     return;
   }
 
@@ -477,17 +623,14 @@ function collectMutatorTargets(cmd: string, args: readonly string[], cwds: reado
     const hasExprFlag = args.some((a) => a === "-e" || a === "-f" || a === "--expression" || a === "--file");
     const pos = positionalArgs(args, new Set(["-e", "-f", "--expression", "--file"]));
     // Without -e/-f, the first positional argument is the script expression, not a file
-    const fileArgs = hasExprFlag ? pos : pos.slice(1);
-    out.push(...fileArgs);
+    push(hasExprFlag ? pos : pos.slice(1));
     return;
   }
 
   if (cmd === "patch") {
     const outIdx = args.findIndex((a) => a === "-o" || a === "--output");
-    if (outIdx >= 0 && args[outIdx + 1]) {
-      out.push(args[outIdx + 1]!);
-    }
-    out.push(...positionalArgs(args, new Set(["-i", "--input", "-o", "--output", "-p", "--strip", "-d", "--directory"])));
+    if (outIdx >= 0 && args[outIdx + 1]) push([args[outIdx + 1]!]);
+    push(positionalArgs(args, new Set(["-i", "--input", "-o", "--output", "-p", "--strip", "-d", "--directory"])));
     return;
   }
 
@@ -495,14 +638,12 @@ function collectMutatorTargets(cmd: string, args: readonly string[], cwds: reado
     const sub = args[0];
     const subArgs = args.slice(1);
     if (sub === "rm" || sub === "mv") {
-      out.push(...positionalArgs(subArgs));
+      push(positionalArgs(subArgs), sub === "mv" || subArgs.some((arg) => /^-[A-Za-z]*r/.test(arg)));
     } else if (sub === "restore") {
-      out.push(...positionalArgs(subArgs, new Set(["-s", "--source"])));
+      push(positionalArgs(subArgs, new Set(["-s", "--source"])));
     } else if (sub === "checkout") {
       const sep = subArgs.indexOf("--");
-      if (sep >= 0) {
-        out.push(...subArgs.slice(sep + 1));
-      }
+      if (sep >= 0) push(subArgs.slice(sep + 1));
     }
   }
 }
@@ -595,6 +736,9 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 
   let targets: readonly MutationTarget[] = [];
+  const realPath = symlinkResolver();
+  /** Spellings of one path: as written, and with symlinks followed. */
+  const spellings = (file: string): string[] => [...new Set([file, realPath(file)])];
   if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
     targets = collectFileToolPaths(toolInput).map((raw) => ({ raw, paths: [resolveFromCwd(raw, cwd)] }));
   } else if (payload.tool_name === "Bash" && typeof toolInput.command === "string") {
@@ -604,7 +748,8 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   const roots = new Set([findRepoRoot(cwd)]);
   if (options.projectDir) roots.add(path.resolve(options.projectDir));
   // Walk each directory once: one command can name hundreds of files in it.
-  const dirs = new Set(targets.flatMap((target) => target.paths.map((file) => path.dirname(file))));
+  const files = new Map(targets.flatMap((target) => target.paths.map((file) => [file, spellings(file)] as const)));
+  const dirs = new Set([...files.values()].flat().map((file) => path.dirname(file)));
   for (const dir of dirs) {
     for (const root of gitRootsFrom(dir)) roots.add(root);
   }
@@ -614,19 +759,22 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   }
 
   const patterns = [...protectedPaths];
-  const rootList = [...roots];
-  for (const { raw, paths } of targets) {
-    if (paths.length === 0) {
+  const rootList = [...new Set([...roots].flatMap(spellings))];
+  for (const { raw, paths, tree, unknown } of targets) {
+    if (unknown !== undefined) {
       return {
         allow: false,
         exitCode: 2,
         matchedPath: raw,
-        matchedRule: "dynamic-cd",
-        reason: `Blocked Bash mutation of relative path "${raw}" after a \`cd\` whose target is not literal; use an absolute path or a literal \`cd\`.`,
+        matchedRule: unknown,
+        reason: unknown === "dynamic-cd"
+          ? `Blocked Bash mutation of relative path "${raw}" after a \`cd\` whose target is not literal; use an absolute path or a literal \`cd\`.`
+          : "Blocked a command that changes files whose names arrive at run time (xargs, find -exec); name the files.",
       };
     }
-    for (const file of paths) {
-      const rule = matchesProtectedPath(file, cwd, patterns, rootList);
+    for (const file of paths.flatMap((target) => files.get(target) ?? [target])) {
+      const rule = matchesProtectedPath(file, cwd, patterns, rootList) ??
+        (tree ? containsProtectedPath(file, patterns, rootList) : null);
       if (rule) {
         return {
           allow: false,

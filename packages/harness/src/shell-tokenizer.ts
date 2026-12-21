@@ -233,10 +233,10 @@ function isEnvAssignment(word: string): ShellEnvAssignment | null {
   return { key, value: word.slice(eqIndex + 1) };
 }
 
-function isWriteRedirect(operator: string): boolean {
-  if (WRITE_REDIRECTS.has(operator)) return true;
-  if (operator === ">&" || operator === "1>&" || operator === "2>&") return false;
-  return false;
+function isWriteRedirect(operator: string, target: string): boolean {
+  // `>&word` writes to a file unless the word names a descriptor (`2>&1`, `>&-`).
+  if (operator.endsWith(">&")) return !/^(\d+-?|-)$/.test(target);
+  return WRITE_REDIRECTS.has(operator);
 }
 
 export function tokenizeShellCommand(command: string): ShellSegment[] {
@@ -275,12 +275,10 @@ export function tokenizeShellCommand(command: string): ShellSegment[] {
     if (token.kind === "redirect") {
       const next = raw[i + 1];
       if (next && next.kind === "word") {
-        // Ignore fd duplication targets like 2>&1 (already non-write) or explicit "&1"
-        const isFdDup = next.value.startsWith("&") && /^&\d+$/.test(next.value);
         redirections.push({
           operator: token.value,
           target: next.value,
-          isWrite: !isFdDup && isWriteRedirect(token.value),
+          isWrite: isWriteRedirect(token.value, next.value),
         });
         i++;
       }
