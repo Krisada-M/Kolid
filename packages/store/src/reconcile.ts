@@ -16,6 +16,7 @@ import {
   deleteFileArtifacts,
   retryUnresolvedRefsForNodes,
   upsertExtractedFile,
+  type ResolveModuleFn,
 } from "./writer.js";
 
 export type ExtractFileFn = (
@@ -28,6 +29,8 @@ export interface ReconcileOptions {
   deltaDbPath: string;
   baseSha: string;
   extractFile: ExtractFileFn;
+  /** Lets refs that failed to resolve link once their target module appears. */
+  resolveModule?: ResolveModuleFn | undefined;
   maxFileBytes?: number | undefined;
 }
 
@@ -371,8 +374,10 @@ export async function reconcileWorktree(
 
         retriedRefs += retryUnresolvedRefsForNodes(
           deltaDb,
-          extracted.nodes,
+          extracted.nodes.map((n) => ({ name: n.name, symbolUri: n.symbolUri, filePath: item.path })),
           fileId,
+          root,
+          opts.resolveModule,
           [baseDb],
         );
 
@@ -452,6 +457,7 @@ export async function buildBaseStore(options: {
   repoRoot: string;
   baseDbPath: string;
   extractFile: ExtractFileFn;
+  resolveModule?: ResolveModuleFn | undefined;
   baseSha?: string | undefined;
   meta?: Readonly<Record<string, string>> | undefined;
   ignoreDirs?: readonly string[] | undefined;
@@ -604,7 +610,7 @@ export async function buildBaseStore(options: {
         if (!keep.has(relPath)) deleteFileArtifacts(db, relPath);
       }
 
-      const insertedAllNodes: Array<{ name: string; symbolUri: string; fileId: number }> = [];
+      const insertedAllNodes: Array<{ name: string; symbolUri: string; filePath: string; fileId: number }> = [];
       for (const entry of extractedList) {
         if (entry.extracted.parseStatus === "failed") failedFiles++;
         const fileId = upsertExtractedFile(db, entry.extracted, {
@@ -614,7 +620,7 @@ export async function buildBaseStore(options: {
           nowMs,
         });
         for (const n of entry.extracted.nodes) {
-          insertedAllNodes.push({ name: n.name, symbolUri: n.symbolUri, fileId });
+          insertedAllNodes.push({ name: n.name, symbolUri: n.symbolUri, filePath: entry.extracted.relativePath, fileId });
         }
       }
       if (insertedAllNodes.length > 0) {
@@ -622,6 +628,8 @@ export async function buildBaseStore(options: {
           db,
           insertedAllNodes,
           insertedAllNodes[0]!.fileId,
+          root,
+          options.resolveModule,
         );
       }
 

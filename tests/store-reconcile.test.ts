@@ -84,6 +84,76 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.deepEqual(view.findNodesByUriOrName("landedOld"), []);
   });
 
+  it("links unresolved refs only to a symbol in the imported module, never to external ones", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-ref-module-"));
+    const stores = await mkdtemp(join(tmpdir(), "kolid-ref-module-db-"));
+    t.after(async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(stores, { recursive: true, force: true });
+    });
+    git(dir, ["init", "-b", "main"]);
+    git(dir, ["config", "user.email", "test@kolid.dev"]);
+    git(dir, ["config", "user.name", "Kolid Test"]);
+    await mkdir(join(dir, "src/lib"), { recursive: true });
+    await mkdir(join(dir, "src/kit"), { recursive: true });
+    await writeFile(join(dir, "tsconfig.json"), '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}', "utf8");
+    // A directory import must reach the index file added later, not the directory.
+    await writeFile(join(dir, "src/kit/README.md"), "# kit\n", "utf8");
+    await writeFile(
+      join(dir, "src/app.ts"),
+      [
+        'import { map } from "lodash";',
+        'import { debounce } from "lodash/debounce";',
+        'import { pick } from "./other";',
+        'import { helper } from "./util.js";',
+        'import { build } from "./kit";',
+        'import { thing } from "@/lib/thing";',
+        "export function app() {",
+        "  map(); debounce(); pick(); helper(); build(); thing();",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "init"]);
+    const baseSha = git(dir, ["rev-parse", "HEAD"]);
+
+    const registry = new LazyDomainRegistry();
+    registry.registerEager(new TsDomainProvider());
+    const extractFile = (ctx: Parameters<typeof registry.extractFile>[0]) => registry.extractFile(ctx);
+    const baseDbPath = join(stores, "base.db");
+    const deltaDbPath = join(stores, "delta.db");
+    await buildBaseStore({ repoRoot: dir, baseDbPath, baseSha, extractFile });
+
+    const added = {
+      "src/local.ts": "map",
+      "src/debounce.ts": "debounce",
+      "src/elsewhere.ts": "pick",
+      "src/util.ts": "helper",
+      "src/kit/index.ts": "build",
+      "src/lib/thing.ts": "thing",
+    };
+    for (const [path, fn] of Object.entries(added)) {
+      await writeFile(join(dir, path), `export function ${fn}() {}\n`, "utf8");
+    }
+    await reconcileWorktree({
+      worktreeRoot: dir,
+      baseDbPath,
+      deltaDbPath,
+      baseSha,
+      extractFile,
+      resolveModule: (ctx) => registry.resolveModule(ctx),
+    });
+
+    const view = new UnifiedReadView(baseDbPath, deltaDbPath);
+    t.after(() => view.close());
+    const linked = Object.entries(added)
+      .filter(([path, fn]) => view.getIncomingEdges(`ts://${path}#${fn}`).length > 0)
+      .map(([path]) => path);
+    assert.deepEqual(linked, ["src/util.ts", "src/kit/index.ts", "src/lib/thing.ts"]);
+  });
+
   it("performs Zero-Parse Cleanup when a modified file reverts back to Base Store", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kolid-reconcile-"));
     try {

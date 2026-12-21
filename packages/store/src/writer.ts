@@ -1,4 +1,4 @@
-import type { ExtractedFileResult } from "@kolid/kernel/graph-types";
+import type { ExtractedFileResult, ModuleRefContext } from "@kolid/kernel/graph-types";
 import { splitIdentifierSegments } from "./hash.js";
 import type { SqliteDatabase } from "./sqlite-compat.js";
 
@@ -135,25 +135,30 @@ export function upsertExtractedFile(
   return fileId;
 }
 
+export type ResolveModuleFn = (ctx: ModuleRefContext) => string | undefined;
+
 /**
- * Retry previously failed `unresolved_refs` whose `name_tail` matches
- * newly added nodes, preserving the caller's `source_file_path` accurately.
+ * Retry previously failed `unresolved_refs` of the form `<module>#<name>`: a ref links to a
+ * newly added node only when its module resolves to that node's file. External modules, and
+ * refs without a resolver, are never linked by name alone.
  */
 export function retryUnresolvedRefsForNodes(
   targetDb: SqliteDatabase,
-  newNodes: ReadonlyArray<{ name: string; symbolUri: string }>,
+  newNodes: ReadonlyArray<{ name: string; symbolUri: string; filePath: string }>,
   fileIdForSyntheticEdges: number,
+  repoRoot: string,
+  resolveModule: ResolveModuleFn | undefined,
   extraSourceDbs: readonly SqliteDatabase[] = [],
 ): number {
-  if (newNodes.length === 0) return 0;
+  if (newNodes.length === 0 || resolveModule === undefined) return 0;
 
-  const byTail = new Map<string, string[]>();
+  const byTail = new Map<string, Array<{ symbolUri: string; filePath: string }>>();
   for (const n of newNodes) {
     const list = byTail.get(n.name);
     if (list !== undefined) {
-      list.push(n.symbolUri);
+      list.push(n);
     } else {
-      byTail.set(n.name, [n.symbolUri]);
+      byTail.set(n.name, [n]);
     }
   }
 
@@ -165,15 +170,11 @@ export function retryUnresolvedRefsForNodes(
   let resolvedCount = 0;
   const searchDbs = [targetDb, ...extraSourceDbs];
 
-  for (const [tail, candidateUris] of byTail) {
-    if (candidateUris.length !== 1) continue;
-    const targetUri = candidateUris[0];
-    if (targetUri === undefined) continue;
-
+  for (const [tail, candidates] of byTail) {
     for (const srcDb of searchDbs) {
       const rows = srcDb
         .prepare(
-          `SELECT u.id, u.source_uri, u.file_id, f.relative_path AS source_file_path, u.line, u.col
+          `SELECT u.id, u.source_uri, u.file_id, f.relative_path AS source_file_path, u.target_name, u.line, u.col
            FROM unresolved_refs u
            JOIN files f ON f.id = u.file_id
            WHERE u.name_tail = ? AND u.status IN ('pending', 'failed')`,
@@ -183,11 +184,22 @@ export function retryUnresolvedRefsForNodes(
         source_uri: string;
         file_id: number;
         source_file_path: string;
+        target_name: string;
         line: number | null;
         col: number | null;
       }>;
 
       for (const row of rows) {
+        const hash = row.target_name.lastIndexOf("#");
+        if (hash < 0) continue;
+        const moduleFile = resolveModule({
+          repoRoot,
+          relativePath: row.source_file_path,
+          specifier: row.target_name.slice(0, hash),
+        });
+        const matches = candidates.filter((c) => c.filePath === moduleFile);
+        const targetUri = matches.length === 1 ? matches[0]!.symbolUri : undefined;
+        if (targetUri === undefined) continue;
         insertEdge.run(
           row.source_uri,
           targetUri,

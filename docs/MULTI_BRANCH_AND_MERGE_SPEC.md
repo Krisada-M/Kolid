@@ -21,7 +21,7 @@
 | **1b. Vanished** | ไม่มีบนดิสก์ | ไม่ใช่ | — | ลบออกจาก `delta.nodes/edges`, `tombstones`, `delta_files` ทั้งหมด |
 | **2. Reverted to Base** | มีบนดิสก์ | ใช่ | `diskHash === B[path]` | **Zero-Parse Cleanup:** ลบออกจาก `delta.nodes/edges`, `tombstones`, `delta_files` |
 | **3. Fresh in Delta** | มีบนดิสก์ | ใช่/ไม่ใช่ | `(mtime, size)` ตรง หรือ `diskHash === D[path].hash` | **Skip (No-Op)** |
-| **4. Dirty / Changed** | มีบนดิสก์ | ใช่/ไม่ใช่ | ต่างจากทั้ง `B` และ `D` | Parse ด้วย WASM (+ Boundary Extractor), ใส่ `tombstone('modified')` (ถ้าอยู่ใน `B`), แทนที่ `delta.nodes/edges`, retry `unresolved_refs` ที่ตรง `name_tail` |
+| **4. Dirty / Changed** | มีบนดิสก์ | ใช่/ไม่ใช่ | ต่างจากทั้ง `B` และ `D` | Parse ด้วย WASM (+ Boundary Extractor), ใส่ `tombstone('modified')` (ถ้าอยู่ใน `B`), แทนที่ `delta.nodes/edges`, retry `unresolved_refs` ที่ตรง `name_tail` และ module (external ref ไม่ถูกเชื่อม) |
 
 ### 1.3 Pseudocode: `reconcileWorktree()`
 

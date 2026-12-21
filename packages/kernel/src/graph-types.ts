@@ -59,6 +59,13 @@ export interface DomainExtractContext {
   sizeBytes: number;
 }
 
+export interface ModuleRefContext {
+  repoRoot: string;
+  /** Repo-relative path of the file holding the reference. */
+  relativePath: string;
+  specifier: string;
+}
+
 export interface DomainProvider {
   readonly id: string;
   readonly extensions: readonly string[];
@@ -68,6 +75,8 @@ export interface DomainProvider {
   readonly maxFileBytes?: number | undefined;
   canHandle(relativePath: string): boolean;
   extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> | ExtractedFileResult;
+  /** Repo-relative file a module specifier points to; `undefined` for external or unknown modules. */
+  resolveModule?(ctx: ModuleRefContext): string | undefined;
 }
 
 export interface ImpactHop {

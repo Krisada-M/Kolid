@@ -2,6 +2,7 @@ import type {
   DomainExtractContext,
   DomainProvider,
   ExtractedFileResult,
+  ModuleRefContext,
 } from "@kolid/kernel/graph-types";
 
 export interface LazyProviderRegistration {
@@ -62,11 +63,24 @@ export class LazyDomainRegistry {
     };
   }
 
-  async extractFile(ctx: DomainExtractContext): Promise<ExtractedFileResult | undefined> {
-    const fileName = ctx.relativePath.slice(ctx.relativePath.lastIndexOf("/") + 1);
-    const match = this.registrations.find(
-      (r) => r.canHandle(ctx.relativePath) && !(r.excludedFileNames?.includes(fileName) ?? false),
+  private match(relativePath: string): LazyProviderRegistration | undefined {
+    const fileName = relativePath.slice(relativePath.lastIndexOf("/") + 1);
+    return this.registrations.find(
+      (r) => r.canHandle(relativePath) && !(r.excludedFileNames?.includes(fileName) ?? false),
     );
+  }
+
+  /**
+   * Resolves with the referencing file's provider. Only already-loaded providers answer: a
+   * link target is parsed in the same run, which loads the provider for its callers too.
+   */
+  resolveModule(ctx: ModuleRefContext): string | undefined {
+    const match = this.match(ctx.relativePath);
+    return match === undefined ? undefined : this.loaded.get(match.id)?.resolveModule?.(ctx);
+  }
+
+  async extractFile(ctx: DomainExtractContext): Promise<ExtractedFileResult | undefined> {
+    const match = this.match(ctx.relativePath);
     if (match === undefined) {
       return undefined;
     }

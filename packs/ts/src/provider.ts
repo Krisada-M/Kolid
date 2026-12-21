@@ -6,6 +6,7 @@ import type {
   DomainExtractContext,
   DomainProvider,
   ExtractedFileResult,
+  ModuleRefContext,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
 import { clearTsAliasCache, loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
@@ -158,6 +159,10 @@ export class TsDomainProvider implements DomainProvider {
 
   canHandle(relativePath: string): boolean {
     return TS_EXTS.some((ext) => relativePath.endsWith(ext));
+  }
+
+  resolveModule(ctx: ModuleRefContext): string | undefined {
+    return resolveTsImportPath(ctx.repoRoot, ctx.relativePath, ctx.specifier, loadTsPathAliases(ctx.repoRoot));
   }
 
   extract(ctx: DomainExtractContext): ExtractedFileResult {

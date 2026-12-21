@@ -25,7 +25,7 @@ export {
   retryUnresolvedRefsForNodes,
   upsertExtractedFile,
 } from "./writer.js";
-export type { WriteFileRecordMeta } from "./writer.js";
+export type { ResolveModuleFn, WriteFileRecordMeta } from "./writer.js";
 
 export { buildBaseStore, reconcileWorktree } from "./reconcile.js";
 export type {

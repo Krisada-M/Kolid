@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { resolveDistToSourceFile, resolveWorkspaceSpecifier } from "./workspace-resolver.js";
 
@@ -84,7 +84,8 @@ function resolveCandidateFile(repoRoot: string, absBase: string): string | undef
   const stripped = absBase.replace(/\.(js|jsx|mjs|cjs)$/, "");
   const candidates = [stripped, ...TS_EXTENSIONS.map((ext) => stripped + ext), absBase];
   for (const c of candidates) {
-    if (existsSync(c)) {
+    // A directory import must fall through to its index file.
+    if (statSync(c, { throwIfNoEntry: false })?.isFile()) {
       return relative(repoRoot, c).replaceAll("\\", "/");
     }
   }

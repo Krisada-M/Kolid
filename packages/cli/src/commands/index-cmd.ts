@@ -9,6 +9,7 @@ import {
   selectNearestBaseSnapshot,
   UnifiedReadView,
   type ExtractFileFn,
+  type ResolveModuleFn,
   type StoreCoverageSummary,
 } from "@kolid/store";
 import { formatCoverageLines } from "@kolid/mcp";
@@ -151,6 +152,7 @@ export async function runIndexCommand(
 
   const matchers = registry.getMatcherMetadata();
   const extractFile: ExtractFileFn = (ctx) => registry.extractFile(ctx);
+  const resolveModule: ResolveModuleFn = (ctx) => registry.resolveModule(ctx);
   let report: { indexedFiles: number; failedFiles: number; retriedRefs: number };
   try {
     // Always rebuild the exact merge-base snapshot from committed content; never a fallback SHA.
@@ -164,6 +166,7 @@ export async function runIndexCommand(
         excluded_filenames: JSON.stringify(matchers.excludedFileNames),
       },
       extractFile,
+      resolveModule,
       onProgress: (event) => progress.update(event),
     });
     // Uncommitted and untracked work lives in the delta overlay against the clean base.
@@ -173,6 +176,7 @@ export async function runIndexCommand(
       deltaDbPath: paths.deltaDbPath,
       baseSha: paths.indexBaseSha,
       extractFile,
+      resolveModule,
     });
 
     await pruneBaseSnapshotsLru(paths.cacheRoot, 3);
