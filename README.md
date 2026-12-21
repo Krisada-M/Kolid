@@ -8,16 +8,23 @@
 
 ## ติดตั้ง (Global CLI)
 
+Install the prebuilt package from GitHub Packages. Your GitHub account needs package access
+and a classic personal access token with `read:packages` for the `npm login` prompt.
+
 ```bash
-# ติดตั้งตรงจาก GitHub (npm 12+ ต้องใส่ --allow-git=root และ --allow-scripts=kolid)
-npm install -g --allow-git=root --allow-scripts=kolid github:Krisada-M/Kolid
+npm login --scope=@krisada-m --registry=https://npm.pkg.github.com --auth-type=legacy
+npm install -g @krisada-m/kolid
 ```
 
-> หมายเหตุสำหรับ npm 12+: หากมีคำเตือน `allow-scripts` ท้าย log หลังติดตั้ง ถือเป็นปกติ เพราะ npm รัน `prepare` (`node scripts/build-npm.mjs`) ตอน clone→pack เสร็จแล้วและไม่รันซ้ำตอนแตก tarball
+To install from Git source instead (npm 12+):
+
+```bash
+npm install -g --allow-git=root --allow-scripts=@krisada-m/kolid github:Krisada-M/Kolid
+```
 
 ถอนการติดตั้ง:
 ```bash
-npm uninstall -g kolid
+npm uninstall -g @krisada-m/kolid
 ```
 
 ติดตั้งจากเครื่องที่ clone repo ไว้ (สำหรับพัฒนา):
@@ -139,10 +146,16 @@ pnpm typecheck
 pnpm test
 pnpm test:invariants
 pnpm build:npm      # bundle code-split ESM ลง dist/npm/ (zero non-builtin deps)
-pnpm pack:npm       # สร้างไฟล์ kolid-<version>.tgz
+pnpm pack:npm       # creates krisada-m-kolid-<version>.tgz
 ```
 
-CI workflow (`.github/workflows/kolid-gate.yml`) จะรัน `typecheck`, `test`, `test:invariants`, `build:npm`, smoke test ติดตั้งจาก `.tgz` และสร้าง GitHub Release อัตโนมัติเมื่อ push tag `v*`
+The [release workflow](.github/workflows/kolid-gate.yml) runs typecheck, tests, invariants,
+and an install smoke test. To release, set `package.json` to the release version, merge
+to `main`, then push a matching stable tag (for example, `v0.1.6`) on that commit.
+After verification, CI attaches the tarball to a GitHub Release and publishes the same
+tarball to GitHub Packages using `GITHUB_TOKEN`. No npm publishing secret is required.
+If `@krisada-m/kolid` already exists, grant this repository write access under its
+package settings.
 
 ## สารบัญเอกสาร
 

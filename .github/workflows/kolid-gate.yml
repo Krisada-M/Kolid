@@ -6,6 +6,9 @@ on:
     branches: [main]
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -13,7 +16,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
+          persist-credentials: false
+      - name: Verify release tag
+        if: github.ref_type == 'tag'
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "Release tag $GITHUB_REF_NAME must match a stable package.json version (v$VERSION)." >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/main
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -30,14 +42,13 @@ jobs:
         run: |
           pnpm build:npm
           mkdir -p dist/tarball
-          npm pack --pack-destination dist/tarball
-
+          npm pack --ignore-scripts --pack-destination dist/tarball
       - name: Smoke-test clean global npm install
         run: |
-          TGZ="$(ls dist/tarball/*.tgz | head -n 1)"
+          TGZ=(dist/tarball/*.tgz)
           PREFIX="$(mktemp -d)"
           REPO="$(mktemp -d)"
-          npm install -g --prefix "$PREFIX" "$TGZ"
+          npm install -g --prefix "$PREFIX" "${TGZ[0]}"
           mkdir -p "$REPO/src"
           printf 'export function greet() { return "hi"; }\n' > "$REPO/src/a.ts"
           cd "$REPO"
@@ -78,3 +89,25 @@ jobs:
         with:
           files: dist/tarball/*.tgz
           generate_release_notes: true
+
+  publish-npm:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Krisada-M/Kolid'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: '@krisada-m'
+      - name: Download verified npm tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: kolid-npm-tarball
+          path: dist/tarball
+      - name: Publish to GitHub Packages
+        run: npm publish --ignore-scripts dist/tarball/*.tgz
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
