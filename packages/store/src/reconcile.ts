@@ -422,6 +422,18 @@ export async function reconcileWorktree(
           deltaDb.prepare("SELECT relative_path FROM tombstones").all().map((r) => String(r["relative_path"])),
         );
         retriedRefs += retryUnresolvedRefsForNodes(deltaDb, nodes, root, opts.resolveModule, { db: baseDb, hidden });
+
+        // The other direction: delta callers whose target is now visible in the base.
+        const baseByName = baseDb.prepare(
+          `SELECT n.name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
+           FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.name = ?`,
+        );
+        const baseNodes = deltaDb
+          .prepare("SELECT DISTINCT name_tail FROM unresolved_refs")
+          .all()
+          .flatMap((r) => baseByName.all(String(r["name_tail"])) as typeof nodes)
+          .filter((node) => !hidden.has(node.filePath));
+        retriedRefs += retryUnresolvedRefsForNodes(deltaDb, baseNodes, root, opts.resolveModule);
       }
 
       upsertGraphMeta(deltaDb, "base_sha", baseSha);

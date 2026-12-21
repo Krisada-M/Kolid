@@ -99,6 +99,43 @@ describe("Store Base+Delta & Multi-Branch Reconcile (Ticket #3)", () => {
     assert.deepEqual(callers(baseB, "util.ts#helper"), ["ts://app.ts#run"]);
   });
 
+  it("links the delta's own unresolved refs to a new base's nodes, skipping superseded ones", async (t) => {
+    const { dir, write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
+    await write("app.ts", "export function run() {}");
+    await write("gone.ts", "export function gone() {}");
+    commit("a", ["app.ts", "gone.ts"]);
+    const baseA = await buildAtHead("a.db");
+    // Both delta callers import modules that do not exist yet, so their refs stay unresolved.
+    await write("app.ts", CALLER);
+    await write("late.ts", 'import { gone } from "./moved";\nexport function late() { gone(); }');
+    await reconcile(baseA);
+
+    // Base B brings both modules, but its `moved.ts` is edited away again in this worktree.
+    await write("util.ts", HELPER);
+    await write("moved.ts", "export function gone() {}");
+    commit("b", ["util.ts", "moved.ts"]);
+    const baseB = await buildAtHead("b.db");
+    await write("moved.ts", "export function other() {}");
+    await reconcile(baseB);
+
+    assert.deepEqual(callers(baseB, "util.ts#helper"), ["ts://app.ts#run"]);
+    assert.deepEqual(callers(baseB, "moved.ts#gone"), []);
+  });
+
+  it("links a delta ref when a deleted base file is restored", async (t) => {
+    const { dir, write, commit, buildAtHead, reconcile, callers } = await storeFixture(t);
+    await write("util.ts", HELPER);
+    commit("a", ["util.ts"]);
+    const base = await buildAtHead("a.db");
+    await rm(join(dir, "util.ts"));
+    await write("app.ts", CALLER);
+    await reconcile(base);
+
+    await write("util.ts", HELPER);
+    await reconcile(base);
+    assert.deepEqual(callers(base, "util.ts#helper"), ["ts://app.ts#run"]);
+  });
+
   /** Base holds a caller of the not-yet-existing `util.ts`; the delta then adds it. */
   async function linkedCaller(t: TestContext) {
     const fixture = await storeFixture(t);
