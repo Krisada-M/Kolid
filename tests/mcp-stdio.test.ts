@@ -131,10 +131,16 @@ describe("MCP JSON-RPC 2.0 Stdio Handler", () => {
       };
       let send: (body: string) => Promise<string>;
       if (transport === "http") {
-        const banner = await readLine(child.stderr)();
-        const url = /listening on (\S+)/.exec(banner)?.[1];
-        assert.ok(url, banner);
-        send = async (body) => (await fetch(url, { method: "POST", body })).text();
+        const next = readLine(child.stderr);
+        // Node 22 warns about `node:sqlite` on stderr before the banner.
+        let url: string | undefined;
+        while (url === undefined) {
+          const line = await next();
+          assert.ok(line !== undefined, "server exited before listening");
+          url = /listening on (\S+)/.exec(line)?.[1];
+        }
+        const endpoint = url;
+        send = async (body) => (await fetch(endpoint, { method: "POST", body })).text();
       } else {
         const next = readLine(child.stdout);
         send = (body) => {
