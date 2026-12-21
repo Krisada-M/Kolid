@@ -22,6 +22,7 @@ export {
   extractMutatedTargetsFromCommand,
   matchesProtectedPath,
   type EvaluatePreToolOptions,
+  type MutationTarget,
 } from "./policy.js";
 export {
   tokenizeShellCommand,

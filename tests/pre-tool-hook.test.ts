@@ -172,6 +172,61 @@ describe("kolid hook pre-tool", () => {
     assert.equal(edit(at("repo/sub/a.ts"), at("repo/sub")).status, 2);
   });
 
+  it("follows literal `cd` across segments and subshells, and fails closed on a dynamic one", (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "kolid-hook-cd-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(path.join(root, ".git"));
+    const run = (command: string) => runPreToolHook({ tool_name: "Bash", tool_input: { command }, cwd: root }, root);
+
+    for (const command of [
+      "cd .github && rm workflows/x.yml",
+      "cd .github; rm workflows/x.yml",
+      "cd .github\nrm workflows/x.yml",
+      "cd .github &&\n rm workflows/x.yml",
+      "cd -P -- .github && echo > workflows/x.yml",
+      "cd .github && cd workflows && rm x.yml",
+      "(cd .github && rm workflows/x.yml)",
+      "{ cd .github; rm workflows/x.yml; }",
+      "if true; then cd .github; rm workflows/x.yml; fi",
+      "pushd .github && rm workflows/x.yml",
+      "bash -c 'cd .github && rm workflows/x.yml'",
+      "cd .github && bash -c 'rm workflows/x.yml'",
+      // The `cd` may fail or be skipped, so the earlier directory still counts.
+      "cd missing; rm .github/workflows/x.yml",
+      "true || cd /tmp && rm .github/workflows/x.yml",
+      "cd /tmp | rm .github/workflows/x.yml",
+      // Dynamic targets: no later relative mutation is safe.
+      'cd "$DIR" && rm notes.txt',
+      "cd $(mktemp -d) && touch notes.txt",
+      "cd - && rm notes.txt",
+      "popd; rm notes.txt",
+      'cd "$DIR"; cd sub && rm notes.txt',
+      'cd "$DIR" && bash -c "rm notes.txt"',
+      // Heredoc bodies are still checked: a shell may be reading them.
+      "bash <<EOF\ncd .github && rm workflows/x.yml\nEOF",
+      "cat <<-EOF\n\tdon't\n\tEOF\nrm .env",
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 2, `Expected block: ${JSON.stringify(command)} (${res.stderr})`);
+    }
+
+    for (const command of [
+      "cd src && rm .github/workflows/x.yml",
+      "(cd .github && ls) && rm workflows/x.yml",
+      "cd src && echo ok > out.txt",
+      'cd "$DIR" && ls -la',
+      'cd "$DIR" && rm /tmp/scratch/notes.txt',
+      'cd "$DIR" && cd /tmp/scratch && rm notes.txt',
+      '(cd "$DIR" && ls); rm notes.txt',
+      `${"cd a; cd b; ".repeat(30)}ls`,
+      // A `cd` inside a heredoc body does not move this shell.
+      `cat > deploy.sh <<'EOF'\ncd "$DIR"\nEOF\nchmod +x deploy.sh`,
+    ]) {
+      const res = run(command);
+      assert.equal(res.status, 0, `Expected allow: ${JSON.stringify(command)} (${res.stderr})`);
+    }
+  });
+
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
     const cwd = mkdtempSync(path.join(tmpdir(), "kolid-hook-config-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));

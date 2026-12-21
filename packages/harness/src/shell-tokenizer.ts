@@ -13,6 +13,10 @@ export interface ShellSegment {
   readonly argv: readonly string[];
   readonly envAssignments: readonly ShellEnvAssignment[];
   readonly redirections: readonly ShellRedirection[];
+  /** Control operator that links this segment to the previous one (`&&`, `;`, `|`, newline, ...). */
+  readonly operator: string | undefined;
+  /** Ids of the enclosing subshells, outermost first. */
+  readonly subshell: readonly number[];
 }
 
 type RawToken =
@@ -28,6 +32,8 @@ function tokenizeRaw(command: string): RawToken[] {
   const tokens: RawToken[] = [];
   let i = 0;
   const len = command.length;
+  /** Heredocs opened on the current line; their bodies start after its newline. */
+  const heredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
 
   while (i < len) {
     const ch = command[i]!;
@@ -50,6 +56,21 @@ function tokenizeRaw(command: string): RawToken[] {
     if (ch === "\n") {
       tokens.push({ kind: "operator", value: "\n" });
       i++;
+      // A body is tokenized on its own, as a subshell: a shell may run it, but its quotes and
+      // `cd`s never reach the commands after the delimiter.
+      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+        const body: string[] = [];
+        while (i < len) {
+          const newline = command.indexOf("\n", i);
+          const end = newline < 0 ? len : newline;
+          const line = command.slice(i, end);
+          i = end + 1;
+          if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) break;
+          body.push(line);
+        }
+        tokens.push({ kind: "operator", value: "(" }, ...tokenizeRaw(body.join("\n")));
+        tokens.push({ kind: "operator", value: ")" }, { kind: "operator", value: "\n" });
+      }
       continue;
     }
 
@@ -192,6 +213,12 @@ function tokenizeRaw(command: string): RawToken[] {
       i++;
     }
 
+    const previous = tokens.at(-1);
+    if (previous?.kind === "redirect" && (previous.value === "<<" || previous.value === "<<-")) {
+      // `<<-EOF` lexes as `<<-` or as `<<` followed by `-EOF`.
+      const dashed = previous.value === "<<" && word.startsWith("-");
+      heredocs.push({ delimiter: dashed ? word.slice(1) : word, stripTabs: dashed || previous.value === "<<-" });
+    }
     tokens.push({ kind: "word", value: word });
   }
 
@@ -219,13 +246,17 @@ export function tokenizeShellCommand(command: string): ShellSegment[] {
   let argv: string[] = [];
   let envAssignments: ShellEnvAssignment[] = [];
   let redirections: ShellRedirection[] = [];
+  let operator: string | undefined;
+  const subshell: number[] = [];
+  let subshellCount = 0;
 
   const flush = () => {
     if (argv.length > 0 || envAssignments.length > 0 || redirections.length > 0) {
-      segments.push({ argv, envAssignments, redirections });
+      segments.push({ argv, envAssignments, redirections, operator, subshell: [...subshell] });
       argv = [];
       envAssignments = [];
       redirections = [];
+      operator = undefined;
     }
   };
 
@@ -234,6 +265,10 @@ export function tokenizeShellCommand(command: string): ShellSegment[] {
 
     if (token.kind === "operator" && CONTROL_OPERATORS.has(token.value)) {
       flush();
+      if (token.value === "(") subshell.push(subshellCount++);
+      else if (token.value === ")") subshell.pop();
+      // A newline right after `&&`, `||` or `|` only continues the line.
+      else if (token.value !== "\n" || operator === undefined) operator = token.value;
       continue;
     }
 

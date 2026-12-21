@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { HookDecision } from "@kolid/kernel";
 import { tokenizeShellCommand, type ShellSegment } from "./shell-tokenizer.js";
@@ -18,6 +19,10 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
 const FILE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SHELL_WRAPPERS = new Set(["env", "sudo", "command", "nohup", "time", "nice", "exec", "builtin"]);
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh"]);
+/** Words that may precede a command inside groups and compound statements. */
+const SHELL_KEYWORDS = new Set(["{", "!", "if", "then", "elif", "else", "while", "until", "do"]);
+/** Past this many candidate directories the working directory counts as unknown. */
+const MAX_CWD_CANDIDATES = 16;
 
 const ALL_ARG_MUTATORS = new Set([
   "rm",
@@ -63,8 +68,12 @@ function resolveFromCwd(rawPath: string, cwd: string): string {
     : path.posix.join(toPosix(path.resolve(cwd)), posixRaw);
 }
 
+const globCache = new Map<string, RegExp>();
+
 /** Supports `*`, `**`, and `?`; every other character matches literally. */
 export function globToRegExp(glob: string): RegExp {
+  const cached = globCache.get(glob);
+  if (cached !== undefined) return cached;
   const normalized = toPosix(glob).replace(/^\.\//, "");
   let re = "^";
   for (let i = 0; i < normalized.length; i++) {
@@ -90,7 +99,9 @@ export function globToRegExp(glob: string): RegExp {
     }
   }
   re += "$";
-  return new RegExp(re);
+  const regex = new RegExp(re);
+  globCache.set(glob, regex);
+  return regex;
 }
 
 export function matchesProtectedPath(
@@ -129,6 +140,10 @@ function stripWrapperCommands(argv: readonly string[]): readonly string[] {
   let idx = 0;
   while (idx < argv.length) {
     const token = argv[idx]!;
+    if (SHELL_KEYWORDS.has(token)) {
+      idx++;
+      continue;
+    }
     const name = commandBasename(token);
     if (!SHELL_WRAPPERS.has(name)) {
       break;
@@ -232,23 +247,98 @@ function hasInPlaceFlag(cmd: string, args: readonly string[]): boolean {
   return false;
 }
 
-function isDirectoryDestination(dest: string, cwd: string | undefined): boolean {
+function isDirectoryDestination(dest: string, cwds: readonly string[]): boolean {
   if (toPosix(dest).endsWith("/")) return true;
-  if (!cwd) return false;
-  try {
-    const resolved = path.isAbsolute(dest) ? dest : path.resolve(cwd, dest);
-    return fs.statSync(resolved).isDirectory();
-  } catch {
-    return false;
+  return cwds.some((cwd) => {
+    try {
+      return fs.statSync(path.resolve(cwd, dest)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Where the shell may be: any of `dirs`, or anywhere once a `cd` target was not literal. */
+interface ShellCwd {
+  readonly dirs: readonly string[];
+  readonly dynamic: boolean;
+}
+
+interface CwdState {
+  now: ShellCwd;
+  /** Where the shell still is if an earlier `cd` failed or was skipped. */
+  failed: ShellCwd;
+}
+
+function unionCwd(a: ShellCwd, b: ShellCwd): ShellCwd {
+  const dirs = [...new Set([...a.dirs, ...b.dirs])];
+  return dirs.length > MAX_CWD_CANDIDATES
+    ? { dirs: dirs.slice(0, MAX_CWD_CANDIDATES), dynamic: true }
+    : { dirs, dynamic: a.dynamic || b.dynamic };
+}
+
+function expandHome(word: string): string {
+  return word === "~" || word.startsWith("~/") ? toPosix(os.homedir()) + word.slice(1) : word;
+}
+
+/** The directory a `cd`/`pushd`/`popd` moves to, or `undefined` when only the running shell knows it. */
+function literalCdTarget(cmd: string, args: readonly string[]): string | undefined {
+  if (cmd === "popd") return undefined;
+  const [first] = positionalArgs(args);
+  if (first === undefined) return cmd === "cd" ? toPosix(os.homedir()) : undefined;
+  if (first === "-" || (cmd === "pushd" && first.startsWith("+"))) return undefined;
+  const target = expandHome(first);
+  return /[$`*?[{]/.test(target) || target.startsWith("~") ? undefined : target;
+}
+
+function changeDirectory(state: CwdState, operator: string | undefined, target: string | undefined): void {
+  const before = state.now;
+  let after: ShellCwd;
+  if (target === undefined) after = { dirs: before.dirs, dynamic: true };
+  else if (target.startsWith("/")) after = { dirs: [path.posix.normalize(target)], dynamic: false };
+  else after = { dirs: before.dirs.map((dir) => path.posix.join(dir, target)), dynamic: before.dynamic };
+  state.failed = unionCwd(state.failed, before);
+  // After `||`, `|` or `&` the `cd` may not run in this shell at all.
+  const certain = operator === undefined || operator === "&&" || operator === ";" || operator === "\n";
+  state.now = certain ? after : unionCwd(before, after);
+}
+
+export interface MutationTarget {
+  /** The word as written in the command. */
+  readonly raw: string;
+  /** Every path it may resolve to; empty when that cannot be known statically. */
+  readonly paths: readonly string[];
+}
+
+function resolveTarget(raw: string, cwd: ShellCwd): MutationTarget {
+  const word = expandHome(toPosix(raw.trim()));
+  if (word.startsWith("/")) return { raw, paths: [path.posix.normalize(word)] };
+  return { raw, paths: cwd.dynamic ? [] : cwd.dirs.map((dir) => path.posix.join(dir, word)) };
+}
+
+function collectScriptTargets(script: string, start: CwdState, depth: number, out: MutationTarget[]): void {
+  // One state per open subshell; a `cd` inside one is forgotten when it closes.
+  const states: CwdState[] = [start];
+  const open: number[] = [];
+  for (const segment of tokenizeShellCommand(script)) {
+    let shared = 0;
+    while (shared < open.length && open[shared] === segment.subshell[shared]) shared++;
+    open.length = shared;
+    states.length = shared + 1;
+    // Only `&&` proves every `cd` before it succeeded.
+    const outer = states[shared]!;
+    if (segment.operator !== undefined && segment.operator !== "&&") outer.now = unionCwd(outer.now, outer.failed);
+    for (const id of segment.subshell.slice(shared)) {
+      open.push(id);
+      states.push({ ...states.at(-1)! });
+    }
+    collectSegmentTargets(segment, depth, states.at(-1)!, out);
   }
 }
 
-function collectSegmentTargets(
-  segment: ShellSegment,
-  depth: number,
-  cwd: string | undefined,
-  out: string[],
-): void {
+function collectSegmentTargets(segment: ShellSegment, depth: number, state: CwdState, targets: MutationTarget[]): void {
+  const cwd = state.now;
+  const out: string[] = [];
   // Always include write redirections (>, >>, >|, &>, 2>, etc.)
   for (const redir of segment.redirections) {
     if (redir.isWrite && redir.target) {
@@ -257,22 +347,27 @@ function collectSegmentTargets(
   }
 
   const effectiveArgv = stripWrapperCommands(segment.argv);
-  if (effectiveArgv.length === 0) return;
-
-  const cmd = commandBasename(effectiveArgv[0]!);
+  const cmd = commandBasename(effectiveArgv[0] ?? "");
   const args = effectiveArgv.slice(1);
+
+  if (cmd === "cd" || cmd === "pushd" || cmd === "popd") {
+    targets.push(...out.map((raw) => resolveTarget(raw, cwd)));
+    changeDirectory(state, segment.operator, literalCdTarget(cmd, args));
+    return;
+  }
 
   // Unwrap nested shells (sh -c, bash -c, ...)
   if (SHELL_INTERPRETERS.has(cmd) && depth < MAX_SHELL_UNWRAP_DEPTH) {
     const nested = extractShellScriptArg(args);
-    if (nested) {
-      for (const child of tokenizeShellCommand(nested)) {
-        collectSegmentTargets(child, depth + 1, cwd, out);
-      }
-    }
-    return;
+    if (nested) collectScriptTargets(nested, { ...state }, depth + 1, targets);
+  } else {
+    collectMutatorTargets(cmd, args, cwd.dirs, out);
   }
+  targets.push(...out.filter((raw) => raw !== "").map((raw) => resolveTarget(raw, cwd)));
+}
 
+/** Appends the words `cmd` writes to, as written. */
+function collectMutatorTargets(cmd: string, args: readonly string[], cwds: readonly string[], out: string[]): void {
   if (ALL_ARG_MUTATORS.has(cmd)) {
     out.push(...positionalArgs(args, new Set(["-s", "-m", "-o", "-g"])));
     return;
@@ -298,7 +393,7 @@ function collectSegmentTargets(
     } else if (pos.length >= 2) {
       const dest = pos[pos.length - 1]!;
       out.push(dest);
-      if (pos.length > 2 || isDirectoryDestination(dest, cwd)) {
+      if (pos.length > 2 || isDirectoryDestination(dest, cwds)) {
         for (const src of pos.slice(0, -1)) {
           out.push(path.posix.join(toPosix(dest), commandBasename(src)));
         }
@@ -350,11 +445,10 @@ function collectSegmentTargets(
   }
 }
 
-export function extractMutatedTargetsFromCommand(command: string, cwd?: string): string[] {
-  const targets: string[] = [];
-  for (const segment of tokenizeShellCommand(command)) {
-    collectSegmentTargets(segment, 0, cwd, targets);
-  }
+export function extractMutatedTargetsFromCommand(command: string, cwd: string = process.cwd()): MutationTarget[] {
+  const targets: MutationTarget[] = [];
+  const start: ShellCwd = { dirs: [toPosix(path.resolve(cwd))], dynamic: false };
+  collectScriptTargets(command, { now: start, failed: start }, 0, targets);
   return targets;
 }
 
@@ -438,17 +532,19 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   const cwd = payloadCwd(payload, options);
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 
-  let targets: string[] = [];
+  let targets: readonly MutationTarget[] = [];
   if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
-    targets = collectFileToolPaths(toolInput);
+    targets = collectFileToolPaths(toolInput).map((raw) => ({ raw, paths: [resolveFromCwd(raw, cwd)] }));
   } else if (payload.tool_name === "Bash" && typeof toolInput.command === "string") {
     targets = extractMutatedTargetsFromCommand(toolInput.command, cwd);
   }
 
   const roots = new Set([findRepoRoot(cwd)]);
   if (options.projectDir) roots.add(path.resolve(options.projectDir));
-  for (const target of targets) {
-    for (const root of gitRootsFrom(path.dirname(resolveFromCwd(target, cwd)))) roots.add(root);
+  // Walk each directory once: one command can name hundreds of files in it.
+  const dirs = new Set(targets.flatMap((target) => target.paths.map((file) => path.dirname(file))));
+  for (const dir of dirs) {
+    for (const root of gitRootsFrom(dir)) roots.add(root);
   }
   const protectedPaths = new Set(options.protectedPaths ?? DEFAULT_PROTECTED_PATHS);
   for (const root of roots) {
@@ -457,18 +553,29 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
 
   const patterns = [...protectedPaths];
   const rootList = [...roots];
-  for (const target of targets) {
-    const rule = matchesProtectedPath(target, cwd, patterns, rootList);
-    if (rule) {
+  for (const { raw, paths } of targets) {
+    if (paths.length === 0) {
       return {
         allow: false,
         exitCode: 2,
-        matchedPath: target,
-        matchedRule: rule,
-        reason: payload.tool_name === "Bash"
-          ? `Blocked Bash mutation targeting protected path "${target}" (rule: ${rule}).`
-          : `Blocked ${payload.tool_name} on protected path "${target}" (rule: ${rule}).`,
+        matchedPath: raw,
+        matchedRule: "dynamic-cd",
+        reason: `Blocked Bash mutation of relative path "${raw}" after a \`cd\` whose target is not literal; use an absolute path or a literal \`cd\`.`,
       };
+    }
+    for (const file of paths) {
+      const rule = matchesProtectedPath(file, cwd, patterns, rootList);
+      if (rule) {
+        return {
+          allow: false,
+          exitCode: 2,
+          matchedPath: raw,
+          matchedRule: rule,
+          reason: payload.tool_name === "Bash"
+            ? `Blocked Bash mutation targeting protected path "${raw}" (rule: ${rule}).`
+            : `Blocked ${payload.tool_name} on protected path "${raw}" (rule: ${rule}).`,
+        };
+      }
     }
   }
   return { allow: true, exitCode: 0 };
