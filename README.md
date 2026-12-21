@@ -112,6 +112,12 @@ If `kolid.json` has merge conflict markers or invalid JSON, `kolid hook pre-tool
 
 Add a `plugins` array to `kolid.json`. Each entry needs `id`, `type` (`domain` or `checker`), and a repository-relative `module` path. Use `enabled: false` to skip an entry. A domain module exports a `DomainProvider` as `default` or `provider`. A checker exports `default` or `check`, receives `{ repoRoot, files }`, and returns a SARIF 2.1.0 object or JSON string.
 
+A domain provider whose `extract` returns `unresolvedRefs` **must** implement `resolveModule`. Without it those refs are never linked: Kolid does not match by name alone.
+
+- Write each ref's `targetName` as `<module>#<name>` and set `nameTail` to `<name>`.
+- `resolveModule({ repoRoot, relativePath, specifier, files })` returns the repo-relative file that `specifier` means from `relativePath`, or `undefined` for external modules.
+- When `files` is set (indexing a commit), read other files only through it, in both `resolveModule` and `extract`. Reading from disk would leak uncommitted content into the base store.
+
 Trusted domain plugins use a separate graph cache keyed by worktree, ordered enabled domains, and each validated entry module's bytes. `index`, `impact`, and `diff` select that cache with `--allow-plugins` or `KOLID_ALLOW_PLUGINS=1`; without active trusted domains they use the default cache. `status` and MCP use the default cache. Build a trusted cache with `kolid index --allow-plugins` before querying it. Rebuild after changing domain plugin configuration or code, including imported modules: the key tracks entry module bytes, not transitive imports. Use `kolid index` with `KOLID_ALLOW_PLUGINS` unset to rebuild the default cache.
 
 ### 5. MCP Server (5 Read-Only Tools)

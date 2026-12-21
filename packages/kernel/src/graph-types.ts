@@ -89,7 +89,11 @@ export interface DomainProvider {
   readonly maxFileBytes?: number | undefined;
   canHandle(relativePath: string): boolean;
   extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> | ExtractedFileResult;
-  /** Repo-relative file a module specifier points to; `undefined` for external or unknown modules. */
+  /**
+   * Repo-relative file a module specifier points to; `undefined` for external or unknown modules.
+   * Required if `extract` returns `unresolvedRefs` (`targetName` = `<module>#<name>`): without
+   * it those refs never link.
+   */
   resolveModule?(ctx: ModuleRefContext): string | undefined;
 }
 
