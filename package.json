@@ -34,7 +34,7 @@
     "prepare": "node scripts/build-npm.mjs",
     "pack:npm": "npm run build:npm && npm pack",
     "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packs/go packages/cli && tsc -p tsconfig.tests.json --noEmit",
-    "test": "pnpm run build && node --test \"tests/*.test.ts\" \"packages/*/test/*.test.ts\"",
+    "test": "pnpm run build && node --test \"tests/*.test.ts\" \"packages/*/test/*.test.ts\" && pnpm build:npm && node --test tests/pre-tool-hook.bench.ts",
     "test:invariants": "pnpm run build && node --test tests/lazy-engine.test.ts tests/microkernel-boundary.test.ts",
     "kolid": "node packages/cli/dist/bin.js"
   },

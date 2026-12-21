@@ -38,9 +38,8 @@ jobs:
       - run: pnpm test
       - run: pnpm test:invariants
 
-      - name: Build and pack npm bundle
+      - name: Pack the benchmarked npm bundle
         run: |
-          pnpm build:npm
           mkdir -p dist/tarball
           npm pack --ignore-scripts --pack-destination dist/tarball
       - name: Smoke-test clean global npm install

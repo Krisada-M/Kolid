@@ -150,7 +150,9 @@ pnpm pack:npm       # creates krisada-m-kolid-<version>.tgz
 ```
 
 The [release workflow](.github/workflows/kolid-gate.yml) runs typecheck, tests, invariants,
-and an install smoke test. To release, set `package.json` to the release version, merge
+and an install smoke test. `pnpm test` runs the PreToolUse startup benchmark on the npm
+bundle after the functional tests, so their load does not affect its 40 ms p95 budget.
+To release, set `package.json` to the release version, merge
 to `main`, then push a matching stable tag (for example, `v0.1.6`) on that commit.
 After verification, CI attaches the tarball to a GitHub Release and publishes the same
 tarball to GitHub Packages using `GITHUB_TOKEN`. No npm publishing secret is required.
