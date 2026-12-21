@@ -41,16 +41,18 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-/** Nearest ancestor of `cwd` holding `.git` (directory, or file in a linked worktree); `cwd` itself otherwise. */
-export function findRepoRoot(cwd: string): string {
-  const start = path.resolve(cwd);
-  let dir = start;
-  while (!fs.existsSync(path.join(dir, ".git"))) {
-    const parent = path.dirname(dir);
-    if (parent === dir) return start;
-    dir = parent;
+/** `dir` and its ancestors that hold `.git` (directory, or file in worktrees and submodules), nearest first. */
+function gitRootsFrom(dir: string): string[] {
+  const roots: string[] = [];
+  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
+    if (fs.existsSync(path.join(current, ".git"))) roots.push(current);
+    if (path.dirname(current) === current) return roots;
   }
-  return dir;
+}
+
+/** Nearest ancestor of `cwd` holding `.git`; `cwd` itself otherwise. */
+export function findRepoRoot(cwd: string): string {
+  return gitRootsFrom(cwd)[0] ?? path.resolve(cwd);
 }
 
 /** Relative paths resolve from `cwd`. */
@@ -95,18 +97,18 @@ export function matchesProtectedPath(
   rawPath: string,
   cwd: string,
   patterns: readonly string[] = DEFAULT_PROTECTED_PATHS,
-  root: string = findRepoRoot(cwd),
+  roots: readonly string[] = [findRepoRoot(cwd), ...gitRootsFrom(path.dirname(resolveFromCwd(rawPath, cwd)))],
 ): string | null {
   if (!rawPath || rawPath.startsWith("-")) return null;
   const full = resolveFromCwd(rawPath, cwd);
-  const relative = path.posix.relative(toPosix(root), full);
+  const relatives = roots.map((root) => path.posix.relative(toPosix(root), full));
   const base = path.posix.basename(full);
 
   for (const pattern of patterns) {
     const normalizedPattern = toPosix(pattern).replace(/^\.\//, "");
     const regex = globToRegExp(normalizedPattern);
 
-    if (regex.test(relative)) {
+    if (relatives.some((relative) => regex.test(relative))) {
       return pattern;
     }
 
@@ -381,6 +383,10 @@ function collectFileToolPaths(toolInput: Record<string, unknown>): string[] {
 export interface EvaluatePreToolOptions {
   readonly cwd?: string;
   readonly protectedPaths?: readonly string[];
+  /** Claude Code's `CLAUDE_PROJECT_DIR`: a protected root even without `.git`. */
+  readonly projectDir?: string | undefined;
+  /** Rules configured at one root; merged across every root the call touches. */
+  readonly loadRootPaths?: (root: string) => readonly string[];
 }
 
 const GIT_REPAIR_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -430,42 +436,40 @@ export function evaluatePreToolUse(payload: unknown, options: EvaluatePreToolOpt
   }
 
   const cwd = payloadCwd(payload, options);
-  const root = findRepoRoot(cwd);
-  const protectedPaths = options.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
   const toolInput = isPlainRecord(payload.tool_input) ? payload.tool_input : {};
 
+  let targets: string[] = [];
   if (FILE_EDIT_TOOLS.has(payload.tool_name)) {
-    for (const target of collectFileToolPaths(toolInput)) {
-      const rule = matchesProtectedPath(target, cwd, protectedPaths, root);
-      if (rule) {
-        return {
-          allow: false,
-          exitCode: 2,
-          matchedPath: target,
-          matchedRule: rule,
-          reason: `Blocked ${payload.tool_name} on protected path "${target}" (rule: ${rule}).`,
-        };
-      }
-    }
-    return { allow: true, exitCode: 0 };
+    targets = collectFileToolPaths(toolInput);
+  } else if (payload.tool_name === "Bash" && typeof toolInput.command === "string") {
+    targets = extractMutatedTargetsFromCommand(toolInput.command, cwd);
   }
 
-  if (payload.tool_name === "Bash") {
-    const command = typeof toolInput.command === "string" ? toolInput.command : "";
-    for (const target of extractMutatedTargetsFromCommand(command, cwd)) {
-      const rule = matchesProtectedPath(target, cwd, protectedPaths, root);
-      if (rule) {
-        return {
-          allow: false,
-          exitCode: 2,
-          matchedPath: target,
-          matchedRule: rule,
-          reason: `Blocked Bash mutation targeting protected path "${target}" (rule: ${rule}).`,
-        };
-      }
-    }
-    return { allow: true, exitCode: 0 };
+  const roots = new Set([findRepoRoot(cwd)]);
+  if (options.projectDir) roots.add(path.resolve(options.projectDir));
+  for (const target of targets) {
+    for (const root of gitRootsFrom(path.dirname(resolveFromCwd(target, cwd)))) roots.add(root);
+  }
+  const protectedPaths = new Set(options.protectedPaths ?? DEFAULT_PROTECTED_PATHS);
+  for (const root of roots) {
+    for (const pattern of options.loadRootPaths?.(root) ?? []) protectedPaths.add(pattern);
   }
 
+  const patterns = [...protectedPaths];
+  const rootList = [...roots];
+  for (const target of targets) {
+    const rule = matchesProtectedPath(target, cwd, patterns, rootList);
+    if (rule) {
+      return {
+        allow: false,
+        exitCode: 2,
+        matchedPath: target,
+        matchedRule: rule,
+        reason: payload.tool_name === "Bash"
+          ? `Blocked Bash mutation targeting protected path "${target}" (rule: ${rule}).`
+          : `Blocked ${payload.tool_name} on protected path "${target}" (rule: ${rule}).`,
+      };
+    }
+  }
   return { allow: true, exitCode: 0 };
 }

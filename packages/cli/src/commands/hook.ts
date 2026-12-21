@@ -6,7 +6,7 @@ import {
   readKolidConfig,
   readSafeJsonObject,
 } from "@kolid/harness/config-safety";
-import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, findRepoRoot, targetsOnlyFile } from "@kolid/harness/policy";
+import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
 
 interface ProtectedPathsState {
   paths: readonly string[];
@@ -57,28 +57,39 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       return 2;
     }
 
-    const payloadCwd = (payload as { cwd?: unknown } | null)?.cwd;
-    const sessionCwd = typeof payloadCwd === "string" && payloadCwd.length > 0 ? payloadCwd : cwd;
-    const configPath = path.join(findRepoRoot(sessionCwd), "kolid.json");
-    let config: ProtectedPathsState;
+    /** Broken configs met on the way, by path. */
+    const broken = new Map<string, string>();
+    let decision;
     try {
-      config = loadProtectedPaths(configPath);
+      decision = evaluatePreToolUse(payload, {
+        cwd,
+        projectDir: process.env["CLAUDE_PROJECT_DIR"],
+        loadRootPaths: (root) => {
+          const configPath = path.join(root, "kolid.json");
+          const state = loadProtectedPaths(configPath);
+          if (state.brokenConfig !== undefined) broken.set(configPath, state.brokenConfig);
+          return state.paths;
+        },
+      });
     } catch (err) {
       process.stderr.write(`kolid hook pre-tool: ${err instanceof Error ? err.message : String(err)}\n`);
       return 2;
     }
-    const decision = evaluatePreToolUse(payload, { cwd, protectedPaths: config.paths });
     if (!decision.allow) {
       process.stderr.write(`kolid hook pre-tool: ${decision.reason ?? "blocked"}\n`);
       return decision.exitCode;
     }
-    if (config.brokenConfig === undefined) return decision.exitCode;
-    if (targetsOnlyFile(payload, configPath, { cwd })) {
-      process.stderr.write(`kolid hook pre-tool: warning: ${config.brokenConfig} Allowing this repair of kolid.json only.\n`);
-      return 0;
+    if (broken.size === 0) return decision.exitCode;
+    // Any one broken config may be repaired even while others stay broken; otherwise two can deadlock.
+    for (const [configPath, message] of broken) {
+      if (targetsOnlyFile(payload, configPath, { cwd })) {
+        process.stderr.write(`kolid hook pre-tool: warning: ${message} Allowing this repair of kolid.json only.\n`);
+        return 0;
+      }
     }
+    const [message] = broken.values();
     process.stderr.write(
-      `kolid hook pre-tool: ${config.brokenConfig} Fix kolid.json first; only edits to kolid.json are allowed until it parses.\n`,
+      `kolid hook pre-tool: ${message} Fix kolid.json first; only edits to kolid.json are allowed until it parses.\n`,
     );
     return 2;
   }

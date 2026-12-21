@@ -9,10 +9,11 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI_BIN = path.join(REPO_ROOT, "packages/cli/dist/bin.js");
 
-function runPreToolHook(payload: unknown, cwd = REPO_ROOT) {
+function runPreToolHook(payload: unknown, cwd = REPO_ROOT, projectDir = "") {
   const input = typeof payload === "string" ? payload : JSON.stringify(payload);
   return spawnSync(process.execPath, [CLI_BIN, "hook", "pre-tool"], {
     cwd,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
     input,
     encoding: "utf8",
     timeout: 5000,
@@ -120,6 +121,55 @@ describe("kolid hook pre-tool", () => {
     assert.equal(bash.status, 2, bash.stderr);
     const allowed = run("Edit", { file_path: path.join(sub, "index.ts") });
     assert.equal(allowed.status, 0, allowed.stderr);
+  });
+
+  it("matches every repo root above the target and CLAUDE_PROJECT_DIR, merging their rules", (t) => {
+    const tmp = mkdtempSync(path.join(tmpdir(), "kolid-hook-roots-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const at = (...parts: string[]) => path.join(tmp, ...parts);
+    const rules = (dir: string, ...protectedPaths: string[]) =>
+      writeFileSync(path.join(dir, "kolid.json"), JSON.stringify({ protectedPaths }));
+    // A repo with a submodule, a stray `.git` under src/, and a project without any `.git`.
+    mkdirSync(at("repo/.git"), { recursive: true });
+    mkdirSync(at("repo/src/.git"), { recursive: true });
+    mkdirSync(at("repo/sub"), { recursive: true });
+    writeFileSync(at("repo/sub/.git"), "gitdir: ../.git/modules/sub\n");
+    mkdirSync(at("plain"));
+    mkdirSync(at("elsewhere"));
+    rules(at("repo"), "secrets/**", "sub/locked/**", "src/keys/**");
+    rules(at("repo/sub"), "generated/**");
+    rules(at("plain"), "vault/**");
+
+    const edit = (file: string, cwd: string, projectDir?: string) =>
+      runPreToolHook({ tool_name: "Edit", tool_input: { file_path: file }, cwd }, cwd, projectDir);
+    const blocked: Array<[string, string, string, string?]> = [
+      ["cwd outside the repo", at("repo/.github/workflows/x.yml"), at("elsewhere")],
+      ["cwd outside the repo, repo rule", at("repo/secrets/key"), at("elsewhere")],
+      ["submodule cwd, superproject path", at("repo/.github/workflows/x.yml"), at("repo/sub")],
+      ["submodule cwd, superproject rule", at("repo/sub/locked/a"), at("repo/sub")],
+      ["submodule rule from the superproject", at("repo/sub/generated/a"), at("repo")],
+      ["stray .git cwd, repo path", at("repo/.github/workflows/x.yml"), at("repo/src")],
+      ["stray .git cwd, repo rule", "keys/id", at("repo/src")],
+      ["CLAUDE_PROJECT_DIR without .git", at("plain/vault/a"), at("elsewhere"), at("plain")],
+      ["CLAUDE_PROJECT_DIR defaults", at("plain/.github/workflows/x.yml"), at("elsewhere"), at("plain")],
+    ];
+    for (const [name, file, cwd, projectDir] of blocked) {
+      const res = edit(file, cwd, projectDir);
+      assert.equal(res.status, 2, `Expected block: ${name} (${res.stderr})`);
+    }
+    for (const file of [at("repo/src/index.ts"), at("plain/vault/a"), at("elsewhere/a.txt")]) {
+      const res = edit(file, at("elsewhere"));
+      assert.equal(res.status, 0, `Expected allow: ${file} (${res.stderr})`);
+    }
+
+    // Two broken configs must not deadlock: each one stays repairable on its own.
+    writeFileSync(at("repo/kolid.json"), "{ invalid");
+    writeFileSync(at("repo/sub/kolid.json"), "{ invalid");
+    for (const file of [at("repo/kolid.json"), at("repo/sub/kolid.json")]) {
+      const res = edit(file, at("repo/sub"));
+      assert.equal(res.status, 0, `Expected repair allowed: ${file} (${res.stderr})`);
+    }
+    assert.equal(edit(at("repo/sub/a.ts"), at("repo/sub")).status, 2);
   });
 
   it("lets the agent repair a conflicted or invalid kolid.json and blocks every other target", (t) => {
