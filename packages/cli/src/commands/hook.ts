@@ -6,7 +6,7 @@ import {
   readKolidConfig,
   readSafeJsonObject,
 } from "@kolid/harness/config-safety";
-import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
+import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, findRepoRoot, targetsOnlyFile } from "@kolid/harness/policy";
 
 interface ProtectedPathsState {
   paths: readonly string[];
@@ -107,7 +107,8 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
     } catch {
       payload = {};
     }
-    const effectiveCwd = typeof payload.cwd === "string" ? payload.cwd : cwd;
+    // Config, baseline and audited files are repo-wide, wherever the session has `cd`ed to.
+    const effectiveCwd = findRepoRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
     const [{ evaluateStopHook }, { runCheckCommand }] = await Promise.all([
       import("@kolid/harness"),
       import("./check.js"),
