@@ -144,6 +144,34 @@ describe("SARIF 2.1.0 One-Way Ratchet (Ticket #2)", () => {
     }
   });
 
+  it("scopes --input --ratchet to the tools in the input, including runs with no results", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-ratchet-scope-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const finding = (tool: string) =>
+      makeSampleLog([{ ruleId: "rule-a", uri: `src/${tool}.ts`, startLine: 1, snippet: "const a = 1;" }], tool);
+    const baseline = evaluateRatchet([finding("biome"), finding("eslint"), finding("semgrep")], undefined);
+    const baselinePath = join(dir, "baseline.sarif");
+    await writeFile(baselinePath, serializeSarifLog(buildCanonicalSarifLog(baseline.newFindings)), "utf8");
+    // biome ran clean, eslint still reports its finding, semgrep did not run.
+    const input = { version: "2.1.0", runs: [...makeSampleLog([], "biome").runs, ...finding("eslint").runs] };
+    await writeFile(join(dir, "current.sarif"), JSON.stringify(input), "utf8");
+
+    const outcome = await runCheckCommand({
+      cwd: dir,
+      baselinePath: "baseline.sarif",
+      ratchet: true,
+      inputSarifPaths: ["current.sarif"],
+    });
+
+    assert.equal(outcome.exitCode, 0);
+    assert.equal(outcome.shrunkCount, 1);
+    const kept = parseSarifLog(await readFile(baselinePath, "utf8"))
+      .runs.filter((run) => (run.results?.length ?? 0) > 0)
+      .map((run) => run.tool.driver.name)
+      .sort();
+    assert.deepEqual(kept, ["eslint", "semgrep"]);
+  });
+
   it("enforces language-agnostic invariant in packages/sarif/src", async () => {
     const filesToCheck = ["types.ts", "fingerprint.ts", "serialize.ts", "ratchet.ts", "index.ts"];
     const forbidden = /\b(typescript|rust|sql)\b/i;

@@ -122,8 +122,7 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
     if (checkers?.length) currentLogs.push(...await runCheckerPlugins(options.cwd, files, checkers));
   }
 
-  if (options.inputSarifPaths !== undefined) return runCheckLogs(options, currentLogs);
-
+  // Only tools that produced a run here (even an empty one) may shrink their baseline entries.
   const evaluated = new Set<string>();
   for (const log of currentLogs) {
     for (const run of log.runs) evaluated.add(toolName(run));
