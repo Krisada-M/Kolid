@@ -126,12 +126,28 @@ describe("Contract Gate", () => {
     assert.deepEqual(r.blocked(), []);
   });
 
+  it("only warns about a script that drops something its history never made", (t) => {
+    const r = repo(t);
+    r.write("scripts/cleanup/old.sql", "DROP TABLE legacy_jobs;\n");
+    r.write("src/legacy.ts", "export const q = 'SELECT id FROM legacy_jobs';\n");
+    assert.deepEqual(r.blocked(), []);
+    assert.match(r.kolid("diff").stdout, /UNKNOWN src\/legacy\.ts:1/);
+  });
+
   it("only warns when another history still defines the table", (t) => {
     const r = repo(t);
-    r.write("other/001.sql", "CREATE TABLE invoices (id uuid, amount int);\n");
+    r.write("other/db/001.sql", "CREATE TABLE invoices (id uuid, amount int);\n");
     r.write("migrations/002_drop.sql", "DROP TABLE invoices;\n");
     assert.deepEqual(r.blocked(), []);
     assert.match(r.kolid("diff").stdout, /UNKNOWN go\/store\.go/);
+  });
+
+  it("is not misled by a schema dump, a second database that drops it too, or tests of the migrations", (t) => {
+    const r = repo(t);
+    r.write("schema.sql", "CREATE TABLE invoices (id uuid, amount int);\n");
+    r.write("migrations/002_drop.sql", "ALTER TABLE invoices DROP COLUMN amount;\n");
+    r.write("migrations/drop_test.go", "package m\n\nconst q = `SELECT amount FROM invoices`\n");
+    assert.equal(r.blocked().length, 4);
   });
 
   it("blocks new code that uses something removed long ago", (t) => {

@@ -19,6 +19,9 @@ export interface BrokenContract {
   certain: boolean;
 }
 
+const directoryOf = (history: string): string => history.slice(history.indexOf("://") + 3);
+const within = (path: string, dir: string): boolean => dir === "." || path === dir || path.startsWith(`${dir}/`);
+
 const natural = new Intl.Collator("en", { numeric: true });
 
 /** Uses of a removed contract, limited to those where this work changed the removal or the use. */
@@ -46,8 +49,12 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
     const states = [...last.values()];
     const removal = states.find((e) => e.removed);
     if (removal === undefined) continue;
-    // Another history still has it: which one the code means cannot be told from here.
-    const oneHistory = states.length === 1;
+    // Another history still has it: which one the code means cannot be told from here. A history
+    // kept above or below this one is a snapshot of it, and may simply not be regenerated yet.
+    const home = directoryOf(removal.history);
+    const elsewhere = states.some((e) => !e.removed && !within(directoryOf(e.history), home) && !within(home, directoryOf(e.history)));
+    // A clean-up script can drop things it never made, for installations this code does not describe.
+    const madeHere = (uri: string): boolean => events.get(uri)?.some((e) => !e.removed && e.history === removal.history) === true;
     const parent = contractUri.slice(0, contractUri.lastIndexOf("."));
     const uses = [
       ...view.getIncomingEdges(contractUri).filter((e) => e.kind !== READS_MEMBERS),
@@ -56,12 +63,14 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
     ];
     for (const use of uses) {
       if (!USE.test(use.kind)) continue;
+      // Tests kept beside a history exercise its older versions on purpose.
+      if (home !== "." && within(use.filePath, home)) continue;
       if (!changed.has(removal.filePath) && !changed.has(use.filePath)) continue;
       broken.push({
         contractUri,
         removedAt: { filePath: removal.filePath, line: removal.line },
         user: { sourceUri: use.sourceUri, filePath: use.filePath, line: use.line ?? 1 },
-        certain: oneHistory && use.provenance !== "cross_boundary_inferred",
+        certain: !elsewhere && (madeHere(contractUri) || madeHere(parent)) && use.provenance !== "cross_boundary_inferred",
       });
     }
   }

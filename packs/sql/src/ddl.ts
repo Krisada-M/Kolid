@@ -22,10 +22,13 @@ function forwardOnly(sql: string): string {
     .join("\n");
 }
 
-/** Files of one directory form one history; tools that use a directory per migration share its parent. */
+/** Files of one directory form one history; directories per migration or per version share their parent. */
 function historyOf(file: string): string {
-  const dir = posix.dirname(file);
-  return /^(?:migration|up)\.sql$/i.test(posix.basename(file)) ? posix.dirname(dir) : dir;
+  let dir = posix.dirname(file);
+  if (/^(?:migration|up)\.sql$/i.test(posix.basename(file))) dir = posix.dirname(dir);
+  // `migrations/0.22/01.sql` and `migrations/0.23/01.sql` are one history.
+  while (/^v?\d[\w.-]*$/i.test(posix.basename(dir))) dir = posix.dirname(dir);
+  return dir;
 }
 
 /** `defines` and `removes` edges for tables and columns, in statement order. */
