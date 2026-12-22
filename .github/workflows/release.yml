@@ -89,7 +89,7 @@ jobs:
           tar -tzf "$tarball" > "$pack_dir/files"
           while IFS= read -r file; do
             case "$file" in
-              package/package.json|package/README.md|package/LICENSE|package/kolid.schema.json|package/dist/npm/*|package/skills/*) ;;
+              package/package.json|package/README.md|package/LICENSE|package/kolid.schema.json|package/dist/npm/*|package/skills/*|package/extensions/*) ;;
               *) echo "Unexpected tarball entry: $file" >&2; exit 1 ;;
             esac
           done < "$pack_dir/files"
