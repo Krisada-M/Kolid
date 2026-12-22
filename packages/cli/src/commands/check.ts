@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { resolve } from "node:path";
-import { readKolidConfig } from "@kolid/harness";
+import { readKolidConfig, type KolidConfig } from "@kolid/harness";
 import { CHECKER_TOOL_PREFIX, runCheckerPlugins } from "./checker-plugins.js";
 import {
   buildCanonicalSarifLog,
@@ -26,6 +26,11 @@ export interface RunCheckOptions {
   updateBaseline?: boolean | undefined;
   allowPlugins?: boolean | undefined;
   inputSarifPaths?: readonly string[] | undefined;
+  /**
+   * Findings that need a current graph. Injected because this module is on the hook's import path,
+   * which must never reach the parser.
+   */
+  graphFindings?: ((config: KolidConfig) => Promise<SarifLog[]>) | undefined;
   /** Explicit tools run as given; when omitted, `sarif.tools` from kolid.json run only behind the trust gate. */
   tools?: readonly CheckToolConfig[] | undefined;
 }
@@ -37,6 +42,10 @@ export interface RunCheckOutcome {
   blockingCount: number;
   unchangedCount: number;
   shrunkCount: number;
+}
+
+function needsGraph(config: KolidConfig): boolean {
+  return config.contracts === true || (config.style?.architecture?.forbiddenImports?.length ?? 0) > 0;
 }
 
 function createSourceResolver(cwd: string): (relativeUri: string) => string | undefined {
@@ -116,10 +125,14 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
   const style = repoConfig?.style;
   const checkers = allowPlugins ? repoConfig?.plugins?.filter((p) => p.type === "checker" && p.enabled !== false) : undefined;
   if (style !== undefined || checkers?.length) {
-    const { auditProjectStyle, listProjectFiles } = await import("./style-auditor.js");
+    const { auditStyle, listProjectFiles } = await import("./style-auditor.js");
     const files = listProjectFiles(options.cwd);
-    if (style !== undefined) currentLogs.push(auditProjectStyle(options.cwd, files, style));
+    if (style !== undefined) currentLogs.push(await auditStyle(options.cwd, files, style));
     if (checkers?.length) currentLogs.push(...await runCheckerPlugins(options.cwd, files, checkers));
+  }
+
+  if (repoConfig !== undefined && needsGraph(repoConfig) && options.graphFindings !== undefined) {
+    currentLogs.push(...await options.graphFindings(repoConfig));
   }
 
   // Only tools that produced a run here (even an empty one) may shrink their baseline entries.

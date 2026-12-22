@@ -7,6 +7,7 @@ import {
   readKolidConfig,
   readSafeJsonObject,
 } from "@kolid/harness/config-safety";
+import type { SarifLog } from "@kolid/sarif";
 import { DEFAULT_PROTECTED_PATHS, evaluatePreToolUse, targetsOnlyFile } from "@kolid/harness/policy";
 
 interface ProtectedPathsState {
@@ -60,6 +61,18 @@ async function stopRoot(cwd: string): Promise<string> {
     parent = revParse(root, "--show-superproject-working-tree");
   }
   return root;
+}
+
+/** A separate process, so the hook itself never loads a parser. */
+async function graphFindingsFromSubprocess(root: string): Promise<SarifLog[]> {
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync(process.execPath, [process.argv[1] ?? "", "graph-findings"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return JSON.parse(out) as SarifLog[];
 }
 
 export async function runHookCommand(args: readonly string[], cwd: string = process.cwd()): Promise<number> {
@@ -141,6 +154,7 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       import("./check.js"),
     ]);
     const cacheHome = process.env["XDG_CACHE_HOME"]?.trim() || path.join(os.homedir(), ".cache");
+    let waive: (() => void) | undefined;
     let maxRetries: number | undefined;
     try {
       maxRetries = readKolidConfig(effectiveCwd)?.hooks?.stopMaxRetries;
@@ -159,15 +173,31 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
             baselinePath: cfg?.baselinePath ?? ".kolid/baseline.sarif",
             failOnSeverity: cfg?.failOnSeverity,
             ratchet: true,
+            graphFindings: () => graphFindingsFromSubprocess(effectiveCwd),
           });
+          const { checkProof } = await import("./proof-state.js");
+          const proof = await checkProof(effectiveCwd);
+          waive = proof?.waive;
           return {
-            passed: outcome.exitCode === 0,
+            passed: outcome.exitCode === 0 && proof?.missing === undefined,
+            unproven: proof?.missing,
+            note: proof?.note,
             blockingCount: outcome.blockingCount,
             shrunkCount: outcome.shrunkCount,
             details: outcome.stderr.trim().length > 0 ? outcome.stderr.trim().split("\n") : [],
           };
         },
       });
+      if (decision.skippedDueToLoopGuard) {
+        // Blocking the same code again next turn would only repeat an argument already lost.
+        const { checkProof } = await import("./proof-state.js");
+        try {
+          waive ??= (await checkProof(effectiveCwd))?.waive;
+          waive?.();
+        } catch {
+          // A broken config was already reported by the blocks before this one.
+        }
+      }
       if (decision.stderr.length > 0) process.stderr.write(decision.stderr);
       return decision.exitCode;
     } catch (err) {

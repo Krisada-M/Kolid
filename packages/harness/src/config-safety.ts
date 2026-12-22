@@ -15,10 +15,32 @@ export interface KolidSarifTool {
   enabled?: boolean;
 }
 
+export type FileNaming = "camelCase" | "kebab-case" | "snake_case" | "PascalCase";
+export const FILE_NAMINGS: readonly FileNaming[] = ["camelCase", "kebab-case", "snake_case", "PascalCase"];
+
+export interface ForbiddenImport {
+  from: string;
+  to: string;
+  /** `import type` counts unless this is true. */
+  allowTypeImports?: boolean | undefined;
+}
+
+export interface KolidProofConfig {
+  /** Test command; `{files}` becomes the affected test files, `{dirs}` their directories. */
+  command: string;
+  testGlobs?: string[] | undefined;
+}
+
 export interface KolidStyleConfig {
   preset?: "matt-result-clean" | "strict-ts" | "functional" | "custom" | undefined;
   naming?: {
-    files?: "camelCase" | "kebab-case" | "snake_case" | "any" | undefined;
+    files?: FileNaming | "any" | undefined;
+    /** Later entries win over earlier ones and over `files`. */
+    overrides?: Array<{ glob: string; files: FileNaming | "any" }> | undefined;
+  } | undefined;
+  architecture?: {
+    /** Files under `from` must not import files under `to`. */
+    forbiddenImports?: ForbiddenImport[] | undefined;
   } | undefined;
   exports?: {
     forbidDefaultExport?: boolean | undefined;
@@ -29,6 +51,10 @@ export interface KolidStyleConfig {
     preferNodeProtocol?: boolean | undefined;
     noConsoleLog?: boolean | undefined;
     maxFileLines?: number | undefined;
+    allowAnyInTests?: boolean | undefined;
+    maxFunctionLines?: number | undefined;
+    maxNesting?: number | undefined;
+    maxParams?: number | undefined;
   } | undefined;
 }
 
@@ -58,6 +84,9 @@ export interface KolidConfig {
   protectedPaths?: string[];
   style?: KolidStyleConfig;
   plugins?: KolidPluginConfig[];
+  /** Block changes that remove a table or column that code still uses. */
+  contracts?: boolean;
+  proof?: KolidProofConfig;
   sarif?: {
     baselinePath?: string;
     failOnSeverity?: "error" | "warning";
@@ -72,21 +101,24 @@ export interface KolidConfig {
   };
 }
 
-const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins"]);
+const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "proof"]);
 const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
 const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go"]);
 const SARIF_KEYS = new Set(["baselinePath", "failOnSeverity", "tools"]);
 const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
-const STYLE_KEYS = new Set(["preset", "naming", "exports", "constraints"]);
-const STYLE_NAMING_KEYS = new Set(["files"]);
+const STYLE_KEYS = new Set(["preset", "naming", "exports", "constraints", "architecture"]);
+const STYLE_NAMING_KEYS = new Set(["files", "overrides"]);
+const PROOF_KEYS = new Set(["command", "testGlobs"]);
 const STYLE_EXPORT_KEYS = new Set(["forbidDefaultExport", "allowDefaultExportGlobs"]);
-const STYLE_CONSTRAINT_KEYS = new Set(["forbidAny", "preferNodeProtocol", "noConsoleLog", "maxFileLines"]);
+const STYLE_CONSTRAINT_KEYS = new Set(["forbidAny", "preferNodeProtocol", "noConsoleLog", "maxFileLines", "allowAnyInTests", "maxFunctionLines", "maxNesting", "maxParams"]);
+const CONSTRAINT_RANGES = { maxFileLines: [20, 5000], maxFunctionLines: [5, 1000], maxNesting: [1, 20], maxParams: [1, 20] } as const;
 
 const MERGE_CONFLICT_LINE = /^(<{7}(?: |$)|={7}$|>{7}(?: |$))/m;
 
 export const KOLID_PRE_TOOL_COMMAND = "kolid hook pre-tool";
+export const KOLID_STOP_COMMAND = "kolid hook stop";
 export const KOLID_PRE_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -182,14 +214,36 @@ export function validateKolidConfig(
           errors.push('"style.naming" must be an object');
         } else {
           rejectUnknownKeys(raw.style.naming, STYLE_NAMING_KEYS, "style.naming.", errors);
+          const isNaming = (v: unknown): boolean => v === "any" || (FILE_NAMINGS as readonly unknown[]).includes(v);
+          if (raw.style.naming.files !== undefined && !isNaming(raw.style.naming.files)) {
+            errors.push('"style.naming.files" must be "camelCase", "kebab-case", "snake_case", "PascalCase", or "any"');
+          }
+          const overrides = raw.style.naming.overrides;
           if (
-            raw.style.naming.files !== undefined &&
-            raw.style.naming.files !== "camelCase" &&
-            raw.style.naming.files !== "kebab-case" &&
-            raw.style.naming.files !== "snake_case" &&
-            raw.style.naming.files !== "any"
+            overrides !== undefined &&
+            (!Array.isArray(overrides) ||
+              !overrides.every((o) => isPlainObject(o) && typeof o.glob === "string" && isNaming(o.files) && Object.keys(o).length === 2))
           ) {
-            errors.push('"style.naming.files" must be "camelCase", "kebab-case", "snake_case", or "any"');
+            errors.push('"style.naming.overrides" must be an array of { glob, files }');
+          }
+        }
+      }
+
+      if (raw.style.architecture !== undefined) {
+        const arch = raw.style.architecture;
+        if (!isPlainObject(arch)) {
+          errors.push('"style.architecture" must be an object');
+        } else {
+          rejectUnknownKeys(arch, new Set(["forbiddenImports"]), "style.architecture.", errors);
+          const rules = arch.forbiddenImports;
+          const valid = (r: unknown): boolean =>
+            isPlainObject(r) &&
+            typeof r.from === "string" && r.from !== "" &&
+            typeof r.to === "string" && r.to !== "" &&
+            (r.allowTypeImports === undefined || typeof r.allowTypeImports === "boolean") &&
+            Object.keys(r).every((k) => ["from", "to", "allowTypeImports"].includes(k));
+          if (rules !== undefined && (!Array.isArray(rules) || !rules.every(valid))) {
+            errors.push('"style.architecture.forbiddenImports" must be an array of { from, to, allowTypeImports? }');
           }
         }
       }
@@ -217,13 +271,16 @@ export function validateKolidConfig(
           errors.push('"style.constraints" must be an object');
         } else {
           rejectUnknownKeys(raw.style.constraints, STYLE_CONSTRAINT_KEYS, "style.constraints.", errors);
-          for (const key of ["forbidAny", "preferNodeProtocol", "noConsoleLog"] as const) {
+          for (const key of ["forbidAny", "preferNodeProtocol", "noConsoleLog", "allowAnyInTests"] as const) {
             if (raw.style.constraints[key] !== undefined && typeof raw.style.constraints[key] !== "boolean") {
               errors.push(`"style.constraints.${key}" must be a boolean`);
             }
           }
-          if (raw.style.constraints.maxFileLines !== undefined && !isIntInRange(raw.style.constraints.maxFileLines, 20, 5000)) {
-            errors.push('"style.constraints.maxFileLines" must be an integer between 20 and 5000');
+          for (const [key, [min, max]] of Object.entries(CONSTRAINT_RANGES)) {
+            const value = raw.style.constraints[key];
+            if (value !== undefined && !isIntInRange(value, min, max)) {
+              errors.push(`"style.constraints.${key}" must be an integer between ${min} and ${max}`);
+            }
           }
         }
       }
@@ -259,6 +316,25 @@ export function validateKolidConfig(
           errors.push(`"${prefix}.enabled" must be a boolean`);
         }
       });
+    }
+  }
+
+  if (raw.contracts !== undefined && typeof raw.contracts !== "boolean") {
+    errors.push('"contracts" must be a boolean');
+  }
+
+  if (raw.proof !== undefined) {
+    if (!isPlainObject(raw.proof)) {
+      errors.push('"proof" must be an object');
+    } else {
+      rejectUnknownKeys(raw.proof, PROOF_KEYS, "proof.", errors);
+      if (typeof raw.proof.command !== "string" || raw.proof.command.trim() === "") {
+        errors.push('"proof.command" must be a non-empty string');
+      }
+      const globs = raw.proof.testGlobs;
+      if (globs !== undefined && (!Array.isArray(globs) || !globs.every((g) => typeof g === "string"))) {
+        errors.push('"proof.testGlobs" must be an array of strings');
+      }
     }
   }
 
@@ -434,6 +510,7 @@ export function buildDefaultStyleConfig(): KolidStyleConfig {
       preferNodeProtocol: true,
       noConsoleLog: true,
       maxFileLines: 500,
+      allowAnyInTests: true,
     },
   };
 }
@@ -462,6 +539,7 @@ export function buildDefaultKolidConfig(): KolidConfig {
       ".github/workflows/**",
       ".claude/settings.json",
     ],
+    contracts: true,
     sarif: {
       baselinePath: ".kolid/baseline.sarif",
       failOnSeverity: "error",
@@ -473,11 +551,11 @@ export function buildDefaultKolidConfig(): KolidConfig {
   };
 }
 
-function hasKolidPreToolHook(entries: unknown[]): boolean {
+function hasKolidHook(entries: unknown[], command: string): boolean {
   for (const entry of entries) {
     if (!isPlainObject(entry) || !Array.isArray(entry.hooks)) continue;
     for (const hook of entry.hooks) {
-      if (isPlainObject(hook) && typeof hook.command === "string" && hook.command.includes(KOLID_PRE_TOOL_COMMAND)) {
+      if (isPlainObject(hook) && typeof hook.command === "string" && hook.command.includes(command)) {
         return true;
       }
     }
@@ -497,28 +575,21 @@ export function mergeClaudeSettings(existing: Record<string, unknown>, cwd: stri
     throw new ConfigSafetyError('Expected "hooks" in .claude/settings.json to be a JSON object');
   }
 
-  let preToolUse: unknown[];
-  if (hooks.PreToolUse === undefined) {
-    preToolUse = [];
-  } else if (Array.isArray(hooks.PreToolUse)) {
-    preToolUse = [...hooks.PreToolUse];
-  } else {
-    throw new ConfigSafetyError('Expected "hooks.PreToolUse" in .claude/settings.json to be an array');
-  }
+  const register = (event: "PreToolUse" | "Stop", command: string, matcher?: string): void => {
+    const current = hooks[event];
+    if (current !== undefined && !Array.isArray(current)) {
+      throw new ConfigSafetyError(`Expected "hooks.${event}" in .claude/settings.json to be an array`);
+    }
+    const entries: unknown[] = [...(current ?? [])];
+    if (!hasKolidHook(entries, command)) {
+      entries.push({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: "command", command }] });
+    }
+    hooks[event] = entries;
+  };
+  register("PreToolUse", KOLID_PRE_TOOL_COMMAND, KOLID_PRE_TOOL_MATCHER);
+  // Without this one, nothing checks the work when the agent says it is done.
+  register("Stop", KOLID_STOP_COMMAND);
 
-  if (!hasKolidPreToolHook(preToolUse)) {
-    preToolUse.push({
-      matcher: KOLID_PRE_TOOL_MATCHER,
-      hooks: [
-        {
-          type: "command",
-          command: KOLID_PRE_TOOL_COMMAND,
-        },
-      ],
-    });
-  }
-
-  hooks.PreToolUse = preToolUse;
   result.hooks = hooks;
 
   // Guard against leaking absolute repo path into committed config

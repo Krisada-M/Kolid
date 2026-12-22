@@ -1,3 +1,9 @@
+/**
+ * Raise this when extraction changes what a graph contains. Stores written by another version
+ * are reported as outdated, and their overlays are parsed again.
+ */
+export const GRAPH_VERSION = "2";
+
 export const SHARED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS files (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,

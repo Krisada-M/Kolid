@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DomainExtractContext, ExtractedFileResult, RepoFiles } from "@kolid/kernel/graph-types";
+import { GRAPH_VERSION } from "./schema.js";
 import { commitFiles, listGitTreeBlobs, readGitBlobs } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
@@ -161,6 +162,16 @@ export async function reconcileWorktree(
       "-z",
     ]);
 
+    // An unchanged file is normally not parsed again, so rows from another extractor must go.
+    if (meta["graph_version"] !== GRAPH_VERSION && meta["base_sha"] !== undefined) {
+      runImmediateTransaction(deltaDb, () => {
+        for (const row of deltaDb.prepare("SELECT relative_path FROM files").all()) {
+          deleteFileArtifacts(deltaDb, String(row["relative_path"]));
+        }
+        deltaDb.exec("DELETE FROM tombstones; DELETE FROM delta_files;");
+      });
+    }
+
     const deltaRows = deltaDb
       .prepare(
         "SELECT relative_path, status, content_hash, mtime_ms, size_bytes FROM delta_files",
@@ -183,7 +194,7 @@ export async function reconcileWorktree(
       ...deltaMap.keys(),
     ]);
 
-    if (!baseSwitched && candidatePaths.size === 0 && meta["head_sha"] === headSha) {
+    if (!baseSwitched && meta["graph_version"] === GRAPH_VERSION && candidatePaths.size === 0 && meta["head_sha"] === headSha) {
       return {
         status: "fresh",
         baseSha,
@@ -432,6 +443,7 @@ export async function reconcileWorktree(
         );
       }
 
+      upsertGraphMeta(deltaDb, "graph_version", GRAPH_VERSION);
       upsertGraphMeta(deltaDb, "base_sha", baseSha);
       upsertGraphMeta(deltaDb, "base_build_id", baseBuildId);
       upsertGraphMeta(deltaDb, "head_sha", headSha);
@@ -668,6 +680,7 @@ export async function buildBaseStore(options: {
       if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);
       upsertMeta.run("base_source", fromGit ? "git" : "worktree");
       upsertMeta.run("build_id", String(nowMs));
+      upsertMeta.run("graph_version", GRAPH_VERSION);
       for (const [key, value] of Object.entries(options.meta ?? {})) {
         upsertMeta.run(key, value);
       }

@@ -1,0 +1,61 @@
+import type { UnifiedReadView } from "@kolid/store";
+
+/**
+ * A contract is something other code relies on by name, where no compiler checks the name.
+ * Providers describe it with `defines` and `removes` edges whose source is an ordered history
+ * (`<scheme>://<history>`), and with `reads_*`, `writes_*`, `uses_*` or `maps_to_*` edges for each use.
+ */
+const DEFINES = "defines";
+const REMOVES = "removes";
+const USE = /^(reads|writes|uses|maps_to)_/;
+
+export interface BrokenContract {
+  contractUri: string;
+  removedAt: { filePath: string; line: number };
+  user: { sourceUri: string; filePath: string; line: number };
+  /** False when the use, or which history applies, is only inferred. */
+  certain: boolean;
+}
+
+const natural = new Intl.Collator("en", { numeric: true });
+
+/** Uses of a removed contract, limited to those where this work changed the removal or the use. */
+export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
+  const changed = new Set(view.getDeltaChanges().map((c) => c.filePath));
+  if (changed.size === 0) return [];
+
+  interface Event { history: string; filePath: string; line: number; removed: boolean }
+  const events = new Map<string, Event[]>();
+  for (const kind of [DEFINES, REMOVES]) {
+    for (const e of view.getAllEdgesByKind(kind)) {
+      const list = events.get(e.targetUri) ?? [];
+      list.push({ history: e.sourceUri, filePath: e.filePath, line: e.line ?? 1, removed: kind === REMOVES });
+      events.set(e.targetUri, list);
+    }
+  }
+
+  const broken: BrokenContract[] = [];
+  for (const [contractUri, all] of events) {
+    if (!all.some((e) => e.removed)) continue;
+    const last = new Map<string, Event>();
+    for (const e of all.sort((a, b) => natural.compare(a.filePath, b.filePath) || a.line - b.line || Number(b.removed) - Number(a.removed))) {
+      last.set(e.history, e);
+    }
+    const states = [...last.values()];
+    const removal = states.find((e) => e.removed);
+    if (removal === undefined) continue;
+    // Another history still has it: which one the code means cannot be told from here.
+    const oneHistory = states.length === 1;
+    for (const use of view.getIncomingEdges(contractUri)) {
+      if (!USE.test(use.kind)) continue;
+      if (!changed.has(removal.filePath) && !changed.has(use.filePath)) continue;
+      broken.push({
+        contractUri,
+        removedAt: { filePath: removal.filePath, line: removal.line },
+        user: { sourceUri: use.sourceUri, filePath: use.filePath, line: use.line ?? 1 },
+        certain: oneHistory && use.provenance !== "cross_boundary_inferred",
+      });
+    }
+  }
+  return broken.sort((a, b) => a.user.filePath.localeCompare(b.user.filePath) || a.user.line - b.user.line || a.contractUri.localeCompare(b.contractUri));
+}

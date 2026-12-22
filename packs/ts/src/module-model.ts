@@ -69,7 +69,7 @@ export interface ModuleModel {
   decls: Map<string, Decl>;
   imports: Map<string, ImportBinding>;
   /** Every module this one loads, with the statement's line. */
-  importedModules: Array<{ specifier: string; line: number }>;
+  importedModules: Array<{ specifier: string; line: number; typeOnly?: boolean | undefined }>;
   reexports: ReexportEntry[];
   /** Exported name to local name, for exports declared here. */
   exports: Map<string, string>;
@@ -405,7 +405,8 @@ export function readModule(src: string, root: Syn): ModuleModel {
     if (n.type === "import_statement") {
       const specifier = str(kid(n, "source") ?? kidOf(n, "import_require_clause")?.kids.find((k) => k.type === "string"));
       if (specifier === undefined) continue;
-      model.importedModules.push({ specifier, line: n.line });
+      const typeOnly = isTypeOnly(src, n, kidOf(kidOf(n, "import_clause") ?? n, "named_imports"), kidOf(n, "import_clause")?.kids.length ?? 0);
+      model.importedModules.push({ specifier, line: n.line, typeOnly });
       const req = kidOf(n, "import_require_clause")?.kids[0];
       if (req !== undefined) model.imports.set(textOf(src, req), { specifier, imported: "*" });
       for (const c of kidOf(n, "import_clause")?.kids ?? []) {
@@ -438,6 +439,12 @@ export function readModule(src: string, root: Syn): ModuleModel {
   return model;
 }
 
+/** `import type { A }`, `export type { A } from`, or `import { type A, type B }`. */
+function isTypeOnly(src: string, statement: Syn, names: Syn | undefined, clauseParts: number): boolean {
+  if (/^(import|export)\s+type\s*[\w$*{]/.test(src.slice(statement.start, statement.end)) && !/^import\s+type\s+from\b/.test(src.slice(statement.start, statement.end))) return true;
+  return clauseParts === 1 && names !== undefined && names.kids.length > 0 && names.kids.every((s) => /^type\s/.test(textOf(src, s)));
+}
+
 function readRequire(src: string, model: ModuleModel, d: Syn): void {
   const value = kid(d, "value");
   const name = kid(d, "name");
@@ -464,7 +471,7 @@ function readExport(src: string, model: ModuleModel, n: Syn): void {
   const clause = kidOf(n, "export_clause");
   if (source !== undefined) {
     const specifier = textOf(src, source).slice(1, -1);
-    model.importedModules.push({ specifier, line: n.line });
+    model.importedModules.push({ specifier, line: n.line, typeOnly: isTypeOnly(src, n, clause, 1) });
     const ns = kidOf(n, "namespace_export");
     if (clause !== undefined) {
       for (const s of clause.kids) {

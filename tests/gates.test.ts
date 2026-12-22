@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+
+const CLI = resolve("packages/cli/dist/bin.js");
+
+/** A committed repository on `main`, with helpers to edit it and run Kolid. */
+function repo(t: TestContext, files: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), "kolid-gate-"));
+  const cache = mkdtempSync(join(tmpdir(), "kolid-gate-cache-"));
+  t.after(() => [root, cache].forEach((d) => rmSync(d, { recursive: true, force: true })));
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root, stdio: "pipe" });
+  for (const [path, text] of Object.entries(files)) write(path, text);
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: "", XDG_CACHE_HOME: cache, NODE_NO_WARNINGS: "1" };
+  const kolid = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env, encoding: "utf8", input: "" });
+  const stop = (session = "s", active = false) =>
+    spawnSync(process.execPath, [CLI, "hook", "stop"], {
+      cwd: root, env, encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: session, stop_hook_active: active }),
+    });
+  return { root, write, git, kolid, stop, read: (p: string) => readFileSync(join(root, p), "utf8") };
+}
+
+const config = (extra: object) => JSON.stringify({ version: 1, baseRef: "main", domains: {}, ...extra });
+
+describe("Proof of Done", () => {
+  const files = {
+    "kolid.json": config({ proof: { command: "node check.cjs {files}" } }),
+    // Fails when a listed test file contains FAIL.
+    "check.cjs": 'for (const f of process.argv.slice(2)) if (require("fs").readFileSync(f, "utf8").includes("FAIL")) process.exit(3);\n',
+    "src/price.ts": "export const price = () => 1;\n",
+    "src/cart.ts": 'import { price } from "./price";\nexport const total = () => price() * 2;\n',
+    "src/other.ts": "export const other = () => 0;\n",
+    "test/cart.test.ts": 'import { total } from "../src/cart";\ntotal();\n',
+    "test/other.test.ts": 'import { other } from "../src/other";\nother();\n',
+    "README.md": "x\n",
+  };
+
+  it("selects only tests that reach the change, directly or not", (t) => {
+    const r = repo(t, files);
+    r.write("src/price.ts", "export const price = () => 2;\n");
+    assert.equal(r.kolid("affected").stdout, "test/cart.test.ts\n");
+  });
+
+  it("blocks until the tests pass on this exact code", (t) => {
+    const r = repo(t, files);
+    assert.equal(r.stop().status, 0, "nothing changed yet");
+    r.write("src/price.ts", "export const price = () => 2;\n");
+    assert.match(r.stop().stderr, /BLOCKED: the affected tests have not been run/);
+    assert.equal(r.kolid("verify").status, 0);
+    assert.equal(r.stop().status, 0);
+
+    r.write("README.md", "prose\n");
+    assert.equal(r.stop().status, 0, "prose does not undo a test run");
+    r.git("add", "-A");
+    r.git("checkout", "-qb", "work");
+    r.git("commit", "-qm", "work");
+    assert.equal(r.stop().status, 0, "committing the tested code keeps its evidence");
+
+    r.write("src/cart.ts", 'import { price } from "./price";\nexport const total = () => price() * 3;\n');
+    const stale = r.stop();
+    assert.equal(stale.status, 2);
+    assert.match(stale.stderr, /changed after the last test run/);
+  });
+
+  it("does not accept a failing run or a command the base branch never agreed to", (t) => {
+    const r = repo(t, files);
+    r.write("test/cart.test.ts", 'import { total } from "../src/cart";\ntotal(); // FAIL\n');
+    assert.equal(r.kolid("verify").status, 3);
+    assert.match(r.stop().stderr, /tests failed \(exit 3\)/);
+    r.write("kolid.json", config({ proof: { command: "true" } }));
+    assert.equal(r.kolid("verify").status, 0);
+    const swapped = r.stop();
+    assert.equal(swapped.status, 2);
+    assert.match(swapped.stderr, /differs from the base branch/);
+  });
+
+  it("notes untested code without blocking, and stops repeating a block it gave up on", (t) => {
+    const r = repo(t, files);
+    r.write("src/new.ts", "export const lonely = 1;\n");
+    assert.equal(r.kolid("verify").status, 0);
+    const untested = r.stop();
+    assert.equal(untested.status, 0);
+    assert.match(untested.stderr, /no test reaches the changed files/);
+
+    r.write("src/price.ts", "export const price = () => 9;\n");
+    assert.deepEqual([r.stop("a").status, r.stop("a", true).status, r.stop("a", true).status], [2, 2, 0]);
+    assert.equal(r.stop("b").status, 0, "same code, next turn");
+    r.write("src/price.ts", "export const price = () => 10;\n");
+    assert.equal(r.stop("c").status, 2, "new code is checked again");
+  });
+});
+
+describe("style learned from the repository", () => {
+  const kebab = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`core/part-${"abcdefghij"[i]}.ts`, `import { x } from "../common/base-lib";\nexport const v${i} = x;\n`]));
+  const files = { ...kebab, "common/base-lib.ts": "export const x = 1;\n", "kolid.json": config({}) };
+
+  it("initialises with the naming the repository uses", (t) => {
+    const r = repo(t, files);
+    assert.equal(r.kolid("style", "init").status, 0);
+    assert.equal(JSON.parse(r.read("kolid.json")).style.naming.files, "kebab-case");
+    assert.match(r.read(".kolid/style.md"), /Use kebab-case file names/);
+    assert.doesNotMatch(r.kolid("style", "check").stderr, /style-file-naming/);
+  });
+
+  it("proposes rules with numbers, changes nothing until accepted, and repeats itself exactly", (t) => {
+    const r = repo(t, files);
+    const before = r.read("kolid.json");
+    const first = r.kolid("style", "learn", "--json");
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.stdout, r.kolid("style", "learn", "--json").stdout);
+    assert.equal(r.read("kolid.json"), before);
+    const { proposals } = JSON.parse(first.stdout) as { proposals: Array<{ id: string; follows: number }> };
+    assert.deepEqual(proposals.map((p) => [p.id, p.follows]), [["file-naming", 11], ["named-exports", 11], ["imports:common->core", 10]]);
+  });
+
+  it("declines to propose from too few examples", (t) => {
+    const r = repo(t, { "a-b.ts": "export const a = 1;\n", "cD.ts": "export const c = 1;\n", "kolid.json": config({}) });
+    const out = r.kolid("style", "learn");
+    assert.match(out.stdout, /skipped file-naming/);
+    assert.match(out.stdout, /No convention is clear enough/);
+  });
+
+  it("blocks an import against the accepted direction, with tests and allowed type imports exempt", (t) => {
+    const r = repo(t, files);
+    assert.equal(r.kolid("style", "learn", "--accept", "imports:common->core").status, 0);
+    assert.equal(r.stop().status, 0);
+    r.write("common/base-lib.ts", 'import type { v0 } from "../core/part-a";\nexport const x = 1;\nexport type V = typeof v0;\n');
+    assert.equal(r.stop("t").status, 2, "type imports count by default");
+    const cfg = JSON.parse(r.read("kolid.json"));
+    cfg.style.architecture.forbiddenImports[0].allowTypeImports = true;
+    r.write("kolid.json", JSON.stringify(cfg));
+    assert.equal(r.stop("u").status, 0);
+    r.write("common/base-lib.ts", 'import { v0 } from "../core/part-a";\nexport const x = v0;\n');
+    const blocked = r.stop("v");
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /arch-import-direction at common\/base-lib\.ts:1 .*common must not import from core/);
+  });
+
+  it("limits function shape, and lets an already long function be edited", (t) => {
+    const body = (n: number) => Array.from({ length: n }, (_, i) => `  s += ${i};`).join("\n");
+    const long = (n: number, extra = "") => `export function long(a: number) {\n  let s = a;${extra}\n${body(n)}\n  return s;\n}\n`;
+    const r = repo(t, {
+      "a.ts": long(12),
+      "kolid.json": config({ style: { constraints: { maxFunctionLines: 10, maxNesting: 2, maxParams: 2 } } }),
+    });
+    r.kolid("check", "--update-baseline");
+    r.write("a.ts", long(12, " // edited"));
+    assert.equal(r.kolid("check").status, 0);
+    r.write("b.ts", "export const f = (a: number, b: number, c: number) => {\n  if (a) { if (b) { for (;;) { c++; } } }\n};\n");
+    const out = r.kolid("check");
+    assert.match(out.stderr, /style-max-nesting at b\.ts:1 .*3 levels/);
+    assert.match(out.stderr, /style-max-params at b\.ts:1 .*3 parameters/);
+  });
+});
+
+it("kolid init registers the Stop hook once and keeps the user's hooks", (t) => {
+  const r = repo(t, { ".claude/settings.json": JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }] } }) });
+  assert.equal(r.kolid("init").status, 0);
+  assert.equal(r.kolid("init").status, 0);
+  const { hooks } = JSON.parse(r.read(".claude/settings.json")) as { hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> } };
+  assert.deepEqual(hooks.Stop.map((e) => e.hooks[0]?.command), ["mine", "kolid hook stop"]);
+});
+
+it("reports a base written by another version as outdated and rebuilds it for a gate", (t) => {
+  const r = repo(t, { "a.ts": "export const a = 1;\n", "kolid.json": config({ contracts: true }) });
+  assert.equal(r.kolid("index").status, 0);
+  assert.doesNotMatch(r.kolid("status").stdout, /Outdated/);
+  const db = execFileSync("sh", ["-c", "ls .git/kolid/bases/base-*.db"], { cwd: r.root, encoding: "utf8" }).trim();
+  execFileSync(process.execPath, ["-e", `const {DatabaseSync}=require("node:sqlite");new DatabaseSync(process.argv[1]).exec("DELETE FROM meta WHERE key='graph_version'")`, join(r.root, db)], { stdio: "pipe" });
+  assert.match(r.kolid("status").stdout, /Outdated/);
+  assert.equal(r.kolid("check").status, 0);
+  assert.doesNotMatch(r.kolid("status").stdout, /Outdated/);
+});

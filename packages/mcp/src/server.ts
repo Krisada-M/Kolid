@@ -217,6 +217,7 @@ export function invokeKolidMcpTool(
           `Delta files: ${status.deltaFileCount}`,
           `Tombstones: ${status.tombstoneCount}`,
           `Failed parses: ${status.failedFiles.length}`,
+          ...(status.outdated ? ["Outdated: indexed by another Kolid version. Run 'kolid index'."] : []),
           ...status.failedFiles.map((f) => `  - FAILED ${f.filePath}: ${f.error ?? "unknown error"}`),
         ];
         if (args["coverage"] !== true) {

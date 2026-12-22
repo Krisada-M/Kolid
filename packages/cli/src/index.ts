@@ -134,6 +134,7 @@ async function runCommand(
         updateBaseline,
         allowPlugins: allowCheckerPlugins,
         inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
+        graphFindings: async (config) => (await import("./commands/gate-graph.js")).auditGraph(cwd, config),
       });
       if (out.stdout.length > 0) process.stdout.write(out.stdout);
       if (out.stderr.length > 0) process.stderr.write(out.stderr);
@@ -152,12 +153,32 @@ async function runCommand(
             updateBaseline: rest.includes("--update-baseline"),
           });
         }
-        process.stderr.write("Usage: kolid style <init|check>\n");
+        if (rest[0] === "learn") {
+          const { runStyleLearnCommand } = await import("./commands/style-learn.js");
+          const accept = rest.flatMap((arg, i) => (rest[i - 1] === "--accept" ? [arg] : []));
+          return await runStyleLearnCommand(cwd, { accept, json: rest.includes("--json") });
+        }
+        process.stderr.write("Usage: kolid style <init|check|learn>\n");
       } catch (error) {
         if (error instanceof ConfigSafetyError) return reportConfigError("style", error);
         process.stderr.write(`kolid style: ${error instanceof Error ? error.message : String(error)}\n`);
       }
       return 1;
+    }
+    // Internal: the Stop hook reads this from a separate process.
+    case "graph-findings": {
+      const [{ auditGraph }, { readKolidConfig }] = await Promise.all([import("./commands/gate-graph.js"), import("@kolid/harness")]);
+      const config = readKolidConfig(cwd);
+      process.stdout.write(JSON.stringify(config === undefined ? [] : await auditGraph(cwd, config)));
+      return 0;
+    }
+    case "affected": {
+      const { runAffectedCommand } = await import("./commands/proof.js");
+      return runAffectedCommand(cwd, { json: rest.includes("--json") });
+    }
+    case "verify": {
+      const { runVerifyCommand } = await import("./commands/proof.js");
+      return runVerifyCommand(cwd);
     }
     case "plugin": {
       const { runPluginCommand } = await import("./commands/plugin.js");
@@ -179,7 +200,7 @@ async function runCommand(
     }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, style, plugin, baseline, setup\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, style, plugin, baseline, setup\n`,
       );
       return 1;
   }

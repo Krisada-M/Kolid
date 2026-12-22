@@ -215,9 +215,9 @@ class FileWalk {
   }
 
   private moduleEdges(): void {
-    for (const { specifier, line } of this.model.importedModules) {
+    for (const { specifier, line, typeOnly } of this.model.importedModules) {
       const target = this.modules.resolve(this.file, specifier);
-      if (target !== undefined) this.edge(this.fileUri, makeFileUri(target), "imports", line, 0.95);
+      if (target !== undefined) this.edge(this.fileUri, makeFileUri(target), typeOnly === true ? "imports_type" : "imports", line, 0.95);
     }
     for (const r of this.model.reexports) {
       const target = this.modules.resolve(this.file, r.specifier);

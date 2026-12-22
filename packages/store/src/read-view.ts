@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Provenance } from "@kolid/kernel/graph-types";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
+import { GRAPH_VERSION } from "./schema.js";
 import { openReadOnlyDb, readStoreMeta, type SqliteDatabase } from "./sqlite-compat.js";
 
 export interface StoredNodeRow {
@@ -82,6 +83,8 @@ export interface StoreStatusSummary {
   baseFileCount: number;
   deltaFileCount: number;
   tombstoneCount: number;
+  /** The base was indexed by another Kolid version, so its graph may lack or misplace symbols. */
+  outdated: boolean;
   failedFiles: Array<{ filePath: string; error: string | null }>;
 }
 
@@ -300,6 +303,10 @@ export class UnifiedReadView {
     return this.baseDb.prepare(queryText).all(relativePath).map(toNodeRow);
   }
 
+  isOutdated(): boolean {
+    return readStoreMeta(this.baseDb)["graph_version"] !== GRAPH_VERSION;
+  }
+
   getStatus(): StoreStatusSummary {
     const baseCountRow = this.baseDb
       .prepare("SELECT COUNT(*) AS cnt FROM files")
@@ -334,6 +341,7 @@ export class UnifiedReadView {
       baseFileCount: Number(baseCountRow?.cnt ?? 0),
       deltaFileCount: Number(deltaCountRow?.cnt ?? 0),
       tombstoneCount: this.tombstones.size,
+      outdated: this.isOutdated(),
       failedFiles,
     };
   }

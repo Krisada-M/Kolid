@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { KolidStyleConfig } from "@kolid/harness";
+import type { FileNaming, KolidStyleConfig } from "@kolid/harness";
 import { globToRegExp } from "@kolid/harness/policy";
 import type { SarifLog, SarifResult } from "@kolid/sarif";
 
@@ -250,12 +250,21 @@ export function stripCommentsAndStringsPreserveLines(source: string): string {
   return masks(source).code;
 }
 
-function matchesFileNaming(file: string, convention: "camelCase" | "kebab-case" | "snake_case"): boolean {
-  const base = posix.basename(file).replace(SOURCE_FILE, "").replace(/\.(?:test|spec)$/, "");
+export function isAuditedSource(file: string): boolean {
+  return SOURCE_FILE.test(file) && !file.endsWith(".d.ts");
+}
+
+export function matchesFileNaming(file: string, convention: FileNaming): boolean {
+  const base = posix.basename(file).replace(SOURCE_FILE, "").replace(/(?:\.[a-z][a-z0-9-]*)+$/, "");
   if (base === "index" || /\.config(?:\.|$)/.test(base) || /^(?:page|layout|route)$/.test(base)) return true;
   if (convention === "kebab-case") return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(base);
   if (convention === "snake_case") return /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(base);
+  if (convention === "PascalCase") return /^[A-Z][a-zA-Z0-9]*$/.test(base);
   return /^[a-z][a-zA-Z0-9]*$/.test(base);
+}
+
+export function isTestFile(file: string): boolean {
+  return /(^|\/)(?:tests?|__tests__|e2e|integration)\//.test(file) || /[.-](?:test|spec|test-d)\.[^/]+$/.test(file);
 }
 
 function isTestOrScript(file: string): boolean {
@@ -286,6 +295,36 @@ function importSpecifiers(withoutComments: string, code: string): Array<{ offset
   return imports;
 }
 
+/** Function length, nesting and parameter limits. Loads the TypeScript grammar, so callers skip it when unset. */
+export async function auditFunctionShape(
+  repoRoot: string,
+  relativeFiles: readonly string[],
+  limits: NonNullable<KolidStyleConfig["constraints"]>,
+): Promise<SarifResult[]> {
+  const { maxFunctionLines, maxNesting, maxParams } = limits;
+  if (maxFunctionLines === undefined && maxNesting === undefined && maxParams === undefined) return [];
+  const { measureFunctions } = await import("@kolid/pack-ts");
+  const results: SarifResult[] = [];
+  for (const file of relativeFiles.map((f) => f.replaceAll("\\", "/")).filter((f) => isAuditedSource(f) && !isTestFile(f)).sort()) {
+    for (const fn of await measureFunctions(file, readFileSync(join(repoRoot, file), "utf8"))) {
+      const add = (ruleId: string, what: string, value: number, max: number | undefined): void => {
+        if (max === undefined || value <= max) return;
+        results.push({
+          ruleId,
+          level: "error",
+          message: { text: `${fn.name} has ${value} ${what} (maximum ${max})` },
+          // The name identifies the finding, so editing inside a long function does not make it new.
+          locations: [{ physicalLocation: { artifactLocation: { uri: file }, region: { startLine: fn.line, snippet: { text: fn.name } } } }],
+        });
+      };
+      add("kolid/style-max-function-lines", "lines", fn.lines, maxFunctionLines);
+      add("kolid/style-max-nesting", "levels of nesting", fn.nesting, maxNesting);
+      add("kolid/style-max-params", "parameters", fn.params, maxParams);
+    }
+  }
+  return results;
+}
+
 export function auditProjectStyle(
   repoRoot: string,
   relativeFiles: readonly string[],
@@ -293,9 +332,10 @@ export function auditProjectStyle(
 ): SarifLog {
   const results: SarifResult[] = [];
   const defaultExportGlobs = (style.exports?.allowDefaultExportGlobs ?? []).map(globToRegExp);
+  const namingOverrides = (style.naming?.overrides ?? []).map((o) => ({ glob: globToRegExp(o.glob), files: o.files }));
   for (const relativeFile of [...relativeFiles].sort()) {
     const file = relativeFile.replaceAll("\\", "/");
-    if (!SOURCE_FILE.test(file) || file.endsWith(".d.ts")) continue;
+    if (!isAuditedSource(file)) continue;
     const source = readFileSync(join(repoRoot, relativeFile), "utf8");
     const lines = [0];
     for (let i = 0; i < source.length; i++) if (source[i] === "\n") lines.push(i + 1);
@@ -326,7 +366,8 @@ export function auditProjectStyle(
       });
     }
 
-    const naming = style.naming?.files;
+    let naming = style.naming?.files;
+    for (const override of namingOverrides) if (override.glob.test(file)) naming = override.files;
     if (naming !== undefined && naming !== "any" && !matchesFileNaming(file, naming)) {
       add("kolid/style-file-naming", "error", 0, `File name must use ${naming}`, posix.basename(file));
     }
@@ -339,7 +380,7 @@ export function auditProjectStyle(
     if (style.constraints?.forbidAny || style.exports?.forbidDefaultExport ||
         style.constraints?.preferNodeProtocol || style.constraints?.noConsoleLog) {
       const { withoutComments, code } = masks(source, /\.[jt]sx$/.test(file));
-      if (style.constraints?.forbidAny) {
+      if (style.constraints?.forbidAny && !(style.constraints.allowAnyInTests === true && isTestFile(file))) {
         for (const match of code.matchAll(/(?::\s*any\b|\bas\s+any\b)/g)) {
           add("kolid/style-forbid-any", "error", match.index, "Avoid the any type");
         }
@@ -364,4 +405,11 @@ export function auditProjectStyle(
     results.push(...findings.map((finding) => finding.result));
   }
   return { version: "2.1.0", runs: [{ tool: { driver: { name: STYLE_TOOL_NAME } }, results }] };
+}
+
+export async function auditStyle(repoRoot: string, files: readonly string[], style: KolidStyleConfig): Promise<SarifLog> {
+  const log = auditProjectStyle(repoRoot, files, style);
+  const shape = await auditFunctionShape(repoRoot, files, style.constraints ?? {});
+  log.runs[0]?.results?.push(...shape);
+  return log;
 }

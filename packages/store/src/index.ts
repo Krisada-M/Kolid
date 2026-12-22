@@ -7,7 +7,7 @@ export {
   toCanonicalPosixPath,
 } from "./hash.js";
 
-export { DELTA_CONTROL_SCHEMA_SQL, SHARED_SCHEMA_SQL } from "./schema.js";
+export { DELTA_CONTROL_SCHEMA_SQL, GRAPH_VERSION, SHARED_SCHEMA_SQL } from "./schema.js";
 
 export {
   isUnsafeWalMountPath,
