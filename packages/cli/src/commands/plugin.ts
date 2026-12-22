@@ -9,15 +9,17 @@ import {
   readSafeJsonObject,
   writeFileAtomic,
 } from "@kolid/harness";
-import { buildMcpEntry, getTargetPaths, KOLID_SKILLS, resolvePackagedSkillsDir, type SetupTarget } from "./setup.js";
+import { buildMcpEntry, getTargetPaths, KOLID_SKILLS, resolvePackagedDir, type SetupTarget } from "./setup.js";
 
 type Scope = "global" | "project";
 
+type Link = { kind: "skill" | "extension"; dest: string; source: string; previous: string | null };
+
 type TargetPlan = {
   target: SetupTarget;
-  skillsRoot: string;
+  linkRoots: string[];
   mcpConfigPath: string;
-  skills: { dest: string; source: string; previous: string | null }[];
+  links: Link[];
   original: string | undefined;
   digest: string | undefined;
   nextContent: string | undefined;
@@ -25,7 +27,11 @@ type TargetPlan = {
 };
 
 export function resolveBundledSkillsDir(): string {
-  return resolvePackagedSkillsDir();
+  return resolvePackagedDir("skills", "SKILL.md");
+}
+
+export function resolveBundledExtensionsDir(): string {
+  return resolvePackagedDir("extensions", "index.ts");
 }
 
 function targetPaths(target: SetupTarget, cwd: string, scope: Scope) {
@@ -56,32 +62,51 @@ function assertDirectories(root: string, destination: string): void {
   }
 }
 
-function sourceSkill(sourceDir: string, name: string): string {
+function bundledSource(sourceDir: string, name: string, marker: string): string {
   const dir = path.join(sourceDir, name);
-  const source = path.join(dir, "SKILL.md");
-  const skillDir = assertNotSymlink(dir);
-  const skillFile = assertNotSymlink(source);
-  if (!skillDir?.isDirectory() || !skillFile?.isFile()) {
-    throw new ConfigSafetyError(`Missing bundled skill: ${name}`);
+  const sourceRoot = assertNotSymlink(sourceDir);
+  const entry = assertNotSymlink(dir);
+  const file = assertNotSymlink(path.join(dir, marker));
+  if (!sourceRoot?.isDirectory() || !entry?.isDirectory() || !file?.isFile()) {
+    throw new ConfigSafetyError(`Missing or unsafe bundled directory: ${dir}`);
   }
   return dir;
 }
 
-function planTarget(target: SetupTarget, cwd: string, scope: Scope, sourceDir: string, forceMcp: boolean): TargetPlan {
+/** Only omp loads extensions; they sit beside its skills directory. */
+function extensionsRootFor(target: SetupTarget, skillsRoot: string): string | undefined {
+  return target === "omp" ? path.join(path.dirname(skillsRoot), "extensions") : undefined;
+}
+
+function planTarget(target: SetupTarget, cwd: string, scope: Scope, forceMcp: boolean): TargetPlan {
   const { skillsRoot, mcpConfigPath } = targetPaths(target, cwd, scope);
   const root = scope === "project" ? cwd : process.env["HOME"]?.trim() || os.homedir();
-  assertDirectories(root, skillsRoot);
+  const extensionsRoot = extensionsRootFor(target, skillsRoot);
+  const linkRoots = extensionsRoot ? [skillsRoot, extensionsRoot] : [skillsRoot];
+  for (const linkRoot of linkRoots) assertDirectories(root, linkRoot);
   assertDirectories(root, path.dirname(mcpConfigPath));
-  const skills: TargetPlan["skills"] = [];
-  for (const name of KOLID_SKILLS) {
-    const source = sourceSkill(sourceDir, name);
-    const dest = path.join(skillsRoot, name);
-    const existing = stat(dest);
+
+  const skillsSource = resolveBundledSkillsDir();
+  const wanted: Omit<Link, "previous">[] = KOLID_SKILLS.map((name) => ({
+    kind: "skill",
+    dest: path.join(skillsRoot, name),
+    source: bundledSource(skillsSource, name, "SKILL.md"),
+  }));
+  if (extensionsRoot) {
+    wanted.push({
+      kind: "extension",
+      dest: path.join(extensionsRoot, "kolid"),
+      source: bundledSource(resolveBundledExtensionsDir(), "kolid", "index.ts"),
+    });
+  }
+  const links: Link[] = [];
+  for (const link of wanted) {
+    const existing = stat(link.dest);
     if (existing?.isSymbolicLink()) {
-      const previous = fs.readlinkSync(dest);
-      if (path.resolve(skillsRoot, previous) !== source) skills.push({ dest, source, previous });
+      const previous = fs.readlinkSync(link.dest);
+      if (path.resolve(path.dirname(link.dest), previous) !== link.source) links.push({ ...link, previous });
     } else if (!existing) {
-      skills.push({ dest, source, previous: null });
+      links.push({ ...link, previous: null });
     }
   }
 
@@ -99,18 +124,18 @@ function planTarget(target: SetupTarget, cwd: string, scope: Scope, sourceDir: s
   const nextContent = mcpKept
     ? undefined
     : `${JSON.stringify({ ...data, mcpServers: { ...existingServers, kolid: buildMcpEntry(target) } }, null, 2)}\n`;
-  return { target, skillsRoot, mcpConfigPath, skills, original, digest, nextContent, mcpKept };
+  return { target, linkRoots, mcpConfigPath, links, original, digest, nextContent, mcpKept };
 }
 
-function assertSkillFresh(dest: string, expected: string | null): void {
+function assertLinkFresh(dest: string, expected: string | null): void {
   const existing = stat(dest);
   if (expected === null ? existing !== null : !existing?.isSymbolicLink() || fs.readlinkSync(dest) !== expected) {
-    throw new ConfigSafetyError(`Skill destination changed during sync: ${dest}`);
+    throw new ConfigSafetyError(`Link destination changed during sync: ${dest}`);
   }
 }
 
-function replaceSkill(dest: string, source: string, previous: string | null): void {
-  assertSkillFresh(dest, previous);
+function replaceLink(dest: string, source: string, previous: string | null): void {
+  assertLinkFresh(dest, previous);
   if (previous === null) {
     fs.symlinkSync(source, dest, "dir");
     return;
@@ -135,10 +160,10 @@ function assertConfigFresh(plan: TargetPlan): void {
 }
 
 function assertPlanFresh(plan: TargetPlan, root: string): void {
-  assertDirectories(root, plan.skillsRoot);
+  for (const linkRoot of plan.linkRoots) assertDirectories(root, linkRoot);
   assertDirectories(root, path.dirname(plan.mcpConfigPath));
   assertConfigFresh(plan);
-  for (const { dest, previous } of plan.skills) assertSkillFresh(dest, previous);
+  for (const { dest, previous } of plan.links) assertLinkFresh(dest, previous);
 }
 
 function applyTargets(plans: readonly TargetPlan[], cwd: string, scope: Scope): void {
@@ -149,15 +174,15 @@ function applyTargets(plans: readonly TargetPlan[], cwd: string, scope: Scope): 
   try {
     for (const plan of plans) {
       assertPlanFresh(plan, root);
-      if (plan.skills.length) fs.mkdirSync(plan.skillsRoot, { recursive: true });
-      for (const { dest, source, previous } of plan.skills) {
-        replaceSkill(dest, source, previous);
+      for (const { dest, source, previous } of plan.links) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        replaceLink(dest, source, previous);
         undo.push({
           path: dest,
           restore: () => {
-            if (previous !== null) replaceSkill(dest, previous, source);
+            if (previous !== null) replaceLink(dest, previous, source);
             else {
-              assertSkillFresh(dest, source);
+              assertLinkFresh(dest, source);
               fs.unlinkSync(dest);
             }
           },
@@ -238,6 +263,15 @@ function listPlugins(cwd: string, scope: Scope, targets: readonly SetupTarget[])
     const root = scope === "project" ? cwd : process.env["HOME"]?.trim() || os.homedir();
     assertDirectories(root, skillsRoot);
     assertDirectories(root, path.dirname(mcpConfigPath));
+    const extensionsRoot = extensionsRootFor(target, skillsRoot);
+    let extension = "";
+    if (extensionsRoot) {
+      assertDirectories(root, extensionsRoot);
+      const dest = path.join(extensionsRoot, "kolid");
+      const existing = stat(dest);
+      const state = !existing || !fs.existsSync(path.join(dest, "index.ts")) ? "missing" : existing.isSymbolicLink() ? "linked" : "local";
+      extension = `; extension ${state}`;
+    }
     let linked = 0;
     let local = 0;
     for (const name of KOLID_SKILLS) {
@@ -249,7 +283,7 @@ function listPlugins(cwd: string, scope: Scope, targets: readonly SetupTarget[])
     const configFile = readSafeJsonObject(mcpConfigPath);
     const servers = configFile.exists ? configFile.data["mcpServers"] : undefined;
     const registered = typeof servers === "object" && servers !== null && Object.hasOwn(servers, "kolid");
-    process.stdout.write(`${target} (${scope}): skills ${linked} linked, ${local} local, ${KOLID_SKILLS.length - linked - local} missing; MCP ${registered ? "configured" : "missing"}\n`);
+    process.stdout.write(`${target} (${scope}): skills ${linked} linked, ${local} local, ${KOLID_SKILLS.length - linked - local} missing; MCP ${registered ? "configured" : "missing"}${extension}\n`);
   }
 }
 
@@ -260,14 +294,11 @@ export function runPluginCommand(args: readonly string[], cwd: string = process.
       listPlugins(cwd, scope, targets);
       return 0;
     }
-    const sourceDir = resolveBundledSkillsDir();
-    const sourceRoot = assertNotSymlink(sourceDir);
-    if (!sourceRoot?.isDirectory()) throw new ConfigSafetyError("Bundled skills directory is unsafe");
-    const plans = targets.map((target) => planTarget(target, cwd, scope, sourceDir, forceMcp));
+    const plans = targets.map((target) => planTarget(target, cwd, scope, forceMcp));
     if (!dryRun) applyTargets(plans, cwd, scope);
     const prefix = dryRun ? "[dry-run] " : "";
     for (const plan of plans) {
-      for (const skill of plan.skills) process.stdout.write(`${prefix}${plan.target} skill -> ${skill.dest}\n`);
+      for (const link of plan.links) process.stdout.write(`${prefix}${plan.target} ${link.kind} -> ${link.dest}\n`);
       if (plan.nextContent !== undefined) process.stdout.write(`${prefix}${plan.target} MCP -> ${plan.mcpConfigPath}\n`);
       if (plan.mcpKept) {
         process.stdout.write(`${prefix}${plan.target} MCP: existing entry kept (${plan.mcpConfigPath}); pass --force-mcp to replace it\n`);

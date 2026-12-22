@@ -17,12 +17,16 @@
   "files": [
     "dist/npm",
     "skills",
+    "extensions",
     "kolid.schema.json",
     "README.md"
   ],
   "omp": {
     "skills": [
       "./skills"
+    ],
+    "extensions": [
+      "./extensions"
     ]
   },
   "engines": {

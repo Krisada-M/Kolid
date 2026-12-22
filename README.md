@@ -104,7 +104,7 @@ kolid setup agy --http 3847  # ตั้งค่าใช้ Shared Stateless H
 kolid setup all --dry-run    # ตรวจแผนโดยไม่เขียนไฟล์
 ```
 
-Use `kolid plugin list` to inspect repo plugins and integration status. `kolid plugin sync --target all --scope project --dry-run` previews symlinks and MCP changes. Remove `--dry-run` to apply them. Without `--scope`, sync targets your home directory. Sync keeps an existing `mcpServers.kolid` entry as is (HTTP transport, `env`, custom command) and prints `MCP: existing entry kept`; pass `--force-mcp` to replace it with the default stdio entry.
+Use `kolid plugin list` to inspect repo plugins and integration status. `kolid plugin sync --target all --scope project --dry-run` previews symlinks and MCP changes. Remove `--dry-run` to apply them. Without `--scope`, sync targets your home directory. For `omp`, sync also links the status-line extension (`extensions/kolid`), which shows index coverage and worktree drift under the footer and needs `kolid` on your `PATH`. Sync keeps an existing `mcpServers.kolid` entry as is (HTTP transport, `env`, custom command) and prints `MCP: existing entry kept`; pass `--force-mcp` to replace it with the default stdio entry.
 
 Repo plugins are disabled by default. `index`, `impact`, and `diff` can load domain plugins. `check` and the Stop hook can run checker plugins and `sarif.tools` commands unless you supply `--input`. To opt in, pass `--allow-plugins` or set `KOLID_ALLOW_PLUGINS=1`. Enable plugins only in repositories you trust. The entry path is confined to the repository, but the code runs with your process permissions.
 

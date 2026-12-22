@@ -31,22 +31,22 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Walk upward from this module's directory to locate bundled `skills/`.
+ * Walk upward from this module's directory to locate a bundled top-level directory.
  * Works identically from `packages/cli/dist/commands/setup.js` and from
  * `dist/npm/chunks/setup-*.js` inside the esbuild bundle.
  */
-export function resolvePackagedSkillsDir(): string {
+export function resolvePackagedDir(name: "skills" | "extensions", marker: string): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i++) {
-    const candidate = path.join(dir, "skills");
-    if (fs.existsSync(path.join(candidate, "kolid", "SKILL.md"))) {
+    const candidate = path.join(dir, name);
+    if (fs.existsSync(path.join(candidate, "kolid", marker))) {
       return candidate;
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  throw new ConfigSafetyError("Bundled Kolid skills directory could not be located.");
+  throw new ConfigSafetyError(`Bundled Kolid ${name} directory could not be located.`);
 }
 
 export function getTargetPaths(
@@ -223,7 +223,7 @@ export function runSetupCommand(
   const homeDir = env["HOME"] && env["HOME"].trim().length > 0 ? env["HOME"].trim() : os.homedir();
 
   try {
-    const sourceSkillsDir = resolvePackagedSkillsDir();
+    const sourceSkillsDir = resolvePackagedDir("skills", "SKILL.md");
 
     // Phase 1: Validate every target config & destination path BEFORE writing a single byte.
     const plans: Array<{

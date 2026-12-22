@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import kolidStatusExtension, { formatKolidStatus } from "../extensions/kolid/index.ts";
 import { createDefaultDomainRegistry } from "../packages/cli/dist/commands/index-cmd.js";
 import { validateKolidConfig } from "../packages/harness/dist/index.js";
 
@@ -20,8 +22,9 @@ function fixture(t: TestContext): string {
   return cwd;
 }
 
-function run(cwd: string, args: string[], allowEnv = false) {
+function run(cwd: string, args: string[], allowEnv = false, home?: string) {
   const env = { ...process.env };
+  if (home !== undefined) env["HOME"] = home;
   if (allowEnv) env["KOLID_ALLOW_PLUGINS"] = "1";
   else delete env["KOLID_ALLOW_PLUGINS"];
   return spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8" });
@@ -230,6 +233,131 @@ test("repository sarif.tools commands run only behind the plugin trust gate", (t
 
 const sync = ["plugin", "sync", "--target", "all", "--scope", "project"];
 
+test("plugin sync links the omp status extension, honors dry-run, and never replaces a real directory", (t) => {
+  for (const scope of ["global", "project"]) {
+    const cwd = fixture(t);
+    const home = fixture(t);
+    const link = join(scope === "global" ? join(home, ".omp", "agent") : join(cwd, ".omp"), "extensions", "kolid");
+    const args = ["plugin", "sync", "--target", "all", "--scope", scope];
+    const list = () => run(cwd, ["plugin", "list", "--scope", scope], false, home).stdout;
+
+    const dry = run(cwd, [...args, "--dry-run"], false, home);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.ok(dry.stdout.includes(`[dry-run] omp extension -> ${link}\n`), dry.stdout);
+    assert.doesNotMatch(dry.stdout, /agy extension/);
+    assert.equal(existsSync(link), false);
+    assert.match(list(), /omp .*extension missing/);
+
+    const real = run(cwd, args, false, home);
+    assert.equal(real.status, 0, real.stderr);
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(existsSync(join(link, "index.ts")), true);
+    assert.match(list(), /omp .*extension linked/);
+
+    unlinkSync(link);
+    mkdirSync(link);
+    writeFileSync(join(link, "index.ts"), "My local extension\n");
+    const again = run(cwd, args, false, home);
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(lstatSync(link).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(link, "index.ts"), "utf8"), "My local extension\n");
+    assert.match(list(), /omp .*extension local/);
+  }
+});
+
+const plainTheme = { fg: (_color: string, text: string) => text };
+
+test("status line never claims SYNCED without a sync diagnosis", () => {
+  const coverage = { supportedCoveragePct: 100, totalIndexedFiles: 123 };
+  const line = (report: unknown) => formatKolidStatus(report, plainTheme);
+  assert.equal(line({ indexed: false }), "○ ❖ kolid: OFF");
+  assert.equal(line({ coverage, worktreeSync: { state: "in-sync", dirtyCount: 0 } }), "● ❖ kolid: 100% · 123f · SYNCED");
+  assert.equal(line({ coverage, worktreeSync: { state: "drift-detected", dirtyCount: 3 } }), "◐ ❖ kolid: 100% · Δ3 · DRIFT");
+  for (const unknown of [undefined, null, "text", {}, { coverage }]) assert.equal(line(unknown), "○ ❖ kolid: IDLE");
+});
+
+test("status refresh coalesces events, never overlaps, stops on shutdown, and tolerates a missing CLI", async (t) => {
+  const cwd = fixture(t);
+  const bin = fixture(t);
+  writeFileSync(join(bin, "kolid"), `#!${process.execPath}
+const worktreeSync = require("node:fs").existsSync("drift") ? { state: "drift-detected", dirtyCount: 2 } : { state: "in-sync", dirtyCount: 0 };
+console.log(JSON.stringify({ coverage: { supportedCoveragePct: 100, totalIndexedFiles: 1 }, worktreeSync }));
+`);
+  chmodSync(join(bin, "kolid"), 0o755);
+  const path = process.env["PATH"];
+  t.after(() => { process.env["PATH"] = path; });
+  process.env["PATH"] = bin;
+
+  // Debounce timers are injected through ctx, so the test fires them by hand instead of waiting.
+  const timers = new Set<() => void>();
+  const statuses: (string | undefined)[] = [];
+  const published = new EventEmitter();
+  const ctx = {
+    cwd,
+    hasUI: true,
+    ui: {
+      theme: plainTheme,
+      setStatus: (_key: string, text: string | undefined) => {
+        statuses.push(text);
+        published.emit("status");
+      },
+    },
+    setTimeout: (fn: () => void) => {
+      timers.add(fn);
+      return fn;
+    },
+    clearTimer: (timer: unknown) => timers.delete(timer as () => void),
+  };
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  kolidStatusExtension({ on: (name, handler) => handlers.set(name, handler as (event: unknown, ctx: unknown) => unknown) });
+  const emit = (name: string, toolName?: string, context: unknown = ctx) => handlers.get(name)!({ toolName }, context);
+  const fire = () => {
+    assert.equal(timers.size, 1, "exactly one debounced refresh is queued");
+    const [timer] = timers;
+    timers.clear();
+    const next = once(published, "status");
+    timer!();
+    return next;
+  };
+
+  emit("session_start", undefined, { ...ctx, hasUI: false });
+  emit("tool_execution_end", "read");
+  assert.equal(timers.size, 0);
+
+  emit("session_start");
+  emit("tool_execution_end", "edit");
+  emit("tool_execution_end", "bash");
+  const first = fire();
+  emit("tool_execution_end", "write");
+  emit("tool_execution_end", "write");
+  assert.equal(timers.size, 0, "nothing is queued while a status call is in flight");
+  await first;
+  await fire();
+  assert.deepEqual(statuses, ["● ❖ kolid: 100% · 1f · SYNCED", "● ❖ kolid: 100% · 1f · SYNCED"]);
+
+  emit("tool_execution_end", "edit");
+  void fire();
+  emit("session_shutdown");
+  // Node reports an aborted execFile before the next event-loop turn completes.
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(statuses.length, 2);
+
+  const other = fixture(t);
+  writeFileSync(join(other, "drift"), "");
+  emit("session_start");
+  void fire();
+  emit("session_switch", undefined, { ...ctx, cwd: other });
+  assert.equal(statuses.at(-1), undefined, "the previous repository's status is cleared");
+  await fire();
+  assert.deepEqual(statuses.slice(2), [undefined, "◐ ❖ kolid: 100% · Δ2 · DRIFT"]);
+
+  process.env["PATH"] = cwd;
+  emit("session_start");
+  await fire();
+  assert.equal(statuses.at(-1), "○ ❖ kolid: IDLE");
+});
+
 test("project sync dry-run writes nothing and real sync preserves existing user data", (t) => {
   const cwd = fixture(t);
   const dry = run(cwd, [...sync, "--dry-run"]);
@@ -338,6 +466,7 @@ test("a later MCP write failure restores original config and approval mode", (t)
   assert.equal(readlinkSync(stale), "previous");
   assert.equal(readlinkSync(concurrent), "later-user-change");
   assert.equal(existsSync(join(skillRoot, "kolid-build")), false);
+  assert.equal(existsSync(join(cwd, ".omp", "extensions", "kolid")), false);
   assert.equal(existsSync(join(cwd, ".agents", "skills", "kolid")), false);
 });
 
