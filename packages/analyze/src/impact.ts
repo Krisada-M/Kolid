@@ -39,6 +39,8 @@ export function computeReverseImpact(
     // One caller can call the target on many lines; that is one hop, not many.
     const seen = new Set<string>();
     for (const edge of incoming) {
+      // Where a contract was declared or dropped is its history, not something it affects.
+      if (edge.kind === "defines" || edge.kind === "removes") continue;
       const key = `${edge.kind} ${edge.sourceUri}`;
       if (seen.has(key)) continue;
       seen.add(key);

@@ -8,6 +8,7 @@ import type {
   RepoFiles,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
+import { HOLE, looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
 import {
   isFunctionValue,
   patternNames,
@@ -33,16 +34,7 @@ const isSource = (path: string): boolean => TS_EXTS.some((ext) => path.endsWith(
 const makeFileUri = (relPath: string): string => `file://${relPath}`;
 const makeSymbolUri = (relPath: string, name: string): string => `ts://${relPath}#${name}`;
 
-function extractSqlTableRefsFromLiteral(sqlText: string): string[] {
-  const tables = new Set<string>();
-  const re = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(sqlText)) !== null) {
-    const tbl = m[1];
-    if (tbl !== undefined) tables.add(tbl.toLowerCase());
-  }
-  return [...tables];
-}
+const DATABASE_CALL = /^(sql|query|queryRow|execute|exec|raw|unsafe|prepare|one|oneOrNone|many|manyOrNone|none|any|\$(query|execute)Raw(Unsafe)?)$/i;
 
 /** Module models of one file view (the worktree, or one commit's tree). */
 class ModuleSet {
@@ -201,6 +193,7 @@ class FileWalk {
     for (const decl of this.model.decls.values()) this.declarationNode(decl);
     for (const n of root.kids) this.topLevel(n);
     this.crossBoundary();
+    this.queries(root, false);
   }
 
   private node(uri: string, name: string, kind: string, n: Syn, confidence = 0.95): void {
@@ -620,7 +613,7 @@ class FileWalk {
     return best.uri;
   }
 
-  /** TS -> SQL: Drizzle tables and raw SQL literals. */
+  /** Tables declared through Drizzle. */
   private crossBoundary(): void {
     this.src.split("\n").forEach((lineText, i) => {
       const line = i + 1;
@@ -636,8 +629,27 @@ class FileWalk {
       };
       const drizzle = /\bpgTable\s*\(\s*["']([a-zA-Z_][\w]*)["']/.exec(lineText);
       if (drizzle?.[1] !== undefined) push(drizzle[1].toLowerCase(), "maps_to_table", 0.95);
-      const sql = /(?:sql\s*`|\.query\s*\(\s*["'`])([^"'`]+)/i.exec(lineText);
-      for (const table of sql?.[1] === undefined ? [] : extractSqlTableRefsFromLiteral(sql[1])) push(table, "reads_table", 0.92);
     });
+  }
+
+  /** Every string or template that holds a query, wherever it is written. */
+  private queries(n: Syn, inDatabaseCall: boolean): void {
+    if (n.type === "string" || n.type === "template_string") {
+      let text = textOf(this.src, n);
+      for (const k of [...n.kids].reverse()) {
+        if (k.type !== "template_substitution") continue;
+        const inner = textOf(this.src, k).replace(/[^\n]/g, "");
+        text = text.slice(0, k.start - n.start) + HOLE + inner + text.slice(k.end - n.start);
+      }
+      const sql = text.slice(1, -1);
+      if (looksLikeSql(sql, inDatabaseCall)) {
+        this.edges.push(...queryEdges(sql, { sourceUri: this.ownerAt(n.line), line: n.line, confidence: 0.92 }));
+      }
+      return;
+    }
+    const callee = n.type === "call_expression" ? kid(n, "function") : undefined;
+    const name = callee === undefined ? "" : /[\w$]+$/.exec(textOf(this.src, callee))?.[0] ?? "";
+    const args = callee === undefined ? undefined : kid(n, "arguments");
+    for (const k of n.kids) this.queries(k, k === args ? DATABASE_CALL.test(name) : inDatabaseCall && n.type !== "arrow_function");
   }
 }

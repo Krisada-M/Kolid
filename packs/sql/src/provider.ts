@@ -5,6 +5,8 @@ import type {
   DomainProvider,
   ExtractedFileResult,
 } from "@kolid/kernel/graph-types";
+import { schemaEdges } from "./ddl.js";
+import { queryEdges } from "./query.js";
 
 export interface SqlRlsAuditFinding {
   ruleId: string;
@@ -18,6 +20,23 @@ export interface SqlRlsAuditFinding {
 export interface SqlAnalysisDetail {
   extracted: ExtractedFileResult;
   findings: SqlRlsAuditFinding[];
+}
+
+const QUERY_NAME = /^\s*--\s*name:\s*([A-Za-z_]\w*)/;
+
+/** Query files read by code generators: `-- name: GetInvoice :one` starts each query. */
+function namedQueryEdges(file: string, text: string, nodes: CanonicalNode[]): CanonicalEdge[] {
+  const lines = text.split("\n");
+  const starts = lines.flatMap((line, i) => {
+    const name = QUERY_NAME.exec(line)?.[1];
+    return name === undefined ? [] : [{ name, at: i }];
+  });
+  return starts.flatMap(({ name, at }, i) => {
+    const end = starts[i + 1]?.at ?? lines.length;
+    const sourceUri = `sql://query/${file}#${name}`;
+    nodes.push({ symbolUri: sourceUri, name, kind: "sql_query", startLine: at + 1, endLine: end, provenance: "cross_boundary_exact", confidence: 1 });
+    return queryEdges(lines.slice(at, end).join("\n"), { sourceUri, line: at + 1, confidence: 1 });
+  });
 }
 
 function lineNumberAt(text: string, offset: number): number {
@@ -147,6 +166,8 @@ export function analyzeSqlSource(ctx: DomainExtractContext): SqlAnalysisDetail {
       message: "CREATE INDEX without CONCURRENTLY acquires a SHARE lock that blocks writes.",
     });
   }
+
+  edges.push(...schemaEdges(ctx.relativePath, text), ...namedQueryEdges(ctx.relativePath, text, nodes));
 
   return {
     extracted: {

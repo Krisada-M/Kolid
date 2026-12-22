@@ -7,6 +7,8 @@ import type { UnifiedReadView } from "@kolid/store";
  */
 const DEFINES = "defines";
 const REMOVES = "removes";
+/** A use of a contract's members as a whole, whichever they are. */
+const READS_MEMBERS = "reads_members";
 const USE = /^(reads|writes|uses|maps_to)_/;
 
 export interface BrokenContract {
@@ -24,12 +26,12 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
   const changed = new Set(view.getDeltaChanges().map((c) => c.filePath));
   if (changed.size === 0) return [];
 
-  interface Event { history: string; filePath: string; line: number; removed: boolean }
+  interface Event { history: string; filePath: string; line: number; col: number; removed: boolean }
   const events = new Map<string, Event[]>();
   for (const kind of [DEFINES, REMOVES]) {
     for (const e of view.getAllEdgesByKind(kind)) {
       const list = events.get(e.targetUri) ?? [];
-      list.push({ history: e.sourceUri, filePath: e.filePath, line: e.line ?? 1, removed: kind === REMOVES });
+      list.push({ history: e.sourceUri, filePath: e.filePath, line: e.line ?? 1, col: e.col ?? 0, removed: kind === REMOVES });
       events.set(e.targetUri, list);
     }
   }
@@ -38,7 +40,7 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
   for (const [contractUri, all] of events) {
     if (!all.some((e) => e.removed)) continue;
     const last = new Map<string, Event>();
-    for (const e of all.sort((a, b) => natural.compare(a.filePath, b.filePath) || a.line - b.line || Number(b.removed) - Number(a.removed))) {
+    for (const e of all.sort((a, b) => natural.compare(a.filePath, b.filePath) || a.line - b.line || a.col - b.col)) {
       last.set(e.history, e);
     }
     const states = [...last.values()];
@@ -46,7 +48,13 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
     if (removal === undefined) continue;
     // Another history still has it: which one the code means cannot be told from here.
     const oneHistory = states.length === 1;
-    for (const use of view.getIncomingEdges(contractUri)) {
+    const parent = contractUri.slice(0, contractUri.lastIndexOf("."));
+    const uses = [
+      ...view.getIncomingEdges(contractUri).filter((e) => e.kind !== READS_MEMBERS),
+      // Reading every member may or may not depend on the one that went away.
+      ...(parent.includes("://") ? view.getIncomingEdges(parent).filter((e) => e.kind === READS_MEMBERS) : []),
+    ];
+    for (const use of uses) {
       if (!USE.test(use.kind)) continue;
       if (!changed.has(removal.filePath) && !changed.has(use.filePath)) continue;
       broken.push({

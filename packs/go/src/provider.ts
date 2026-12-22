@@ -6,6 +6,7 @@ import type {
   DomainProvider,
   ExtractedFileResult,
 } from "@kolid/kernel/graph-types";
+import { looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
 
 type Token = { text: string; line: number; offset: number; value?: string };
 type FunctionScope = { start: number; end: number; uri: string; sqlDb: boolean; osParam: boolean };
@@ -71,73 +72,6 @@ function closingToken(tokens: readonly Token[], open: number, left: string, righ
     if (tokens[i]?.text === right && --depth === 0) return i;
   }
   return -1;
-}
-
-function sqlTables(sql: string): string[] {
-  const tokens: string[] = [];
-  const scanner = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:[^"]|"")*"|`[^`]*`|[a-zA-Z_]\w*|[().,;]/g;
-  let match: RegExpExecArray | null;
-  while ((match = scanner.exec(sql)) !== null) {
-    const text = match[0];
-    if (text.startsWith("--") || text.startsWith("/*") || text.startsWith("'")) continue;
-    tokens.push(text.toLowerCase());
-  }
-  const closes = new Map<number, number>();
-  const parents: number[] = [];
-  const stack: number[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    parents[i] = stack.at(-1) ?? -1;
-    if (tokens[i] === "(") stack.push(i);
-    else if (tokens[i] === ")" && stack.length > 0) closes.set(stack.pop()!, i);
-  }
-  const aliases: { name: string; visibleFrom: number; end: number }[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    if (tokens[i] !== "with") continue;
-    const parent = parents[i] ?? -1;
-    let end = parent < 0 ? tokens.length : (closes.get(parent) ?? tokens.length);
-    for (let j = i + 1; j < end; j++) {
-      if (tokens[j] === ";" && parents[j] === parent) { end = j; break; }
-    }
-    const recursive = tokens[i + 1] === "recursive";
-    let cursor = i + (recursive ? 2 : 1);
-    while (cursor < end) {
-      const name = sqlIdentifier(tokens[cursor]);
-      if (name === undefined) break;
-      cursor++;
-      if (tokens[cursor] === "(") cursor = (closes.get(cursor) ?? end) + 1;
-      if (tokens[cursor] !== "as") break;
-      cursor++;
-      if (tokens[cursor] === "not") cursor++;
-      if (tokens[cursor] === "materialized") cursor++;
-      const bodyEnd = closes.get(cursor);
-      if (tokens[cursor] !== "(" || bodyEnd === undefined) break;
-      aliases.push({ name, visibleFrom: recursive ? i : bodyEnd + 1, end });
-      cursor = bodyEnd + 1;
-      if (tokens[cursor] !== "," || parents[cursor] !== parent) break;
-      cursor++;
-    }
-  }
-  const tables = new Set<string>();
-  for (let i = 0; i < tokens.length; i++) {
-    const keyword = tokens[i];
-    if (!["from", "join", "into", "update"].includes(keyword ?? "")) continue;
-    if (keyword === "update" &&
-      (tokens[i - 1] === "for" || tokens[i - 1] === "key" || tokens[i - 1] === "no" || tokens[i - 1] === "do")) continue;
-    const first = sqlIdentifier(tokens[i + 1]);
-    if (first === undefined) continue;
-    const qualified = tokens[i + 2] === ".";
-    const table = qualified ? sqlIdentifier(tokens[i + 3]) : first;
-    if (table === undefined || ((keyword === "from" || keyword === "join") &&
-        tokens[i + (qualified ? 4 : 2)] === "(")) continue;
-    if (!qualified && aliases.some((alias) => alias.name === table && alias.visibleFrom <= i && i < alias.end)) continue;
-    tables.add(table);
-  }
-  return [...tables];
-}
-
-function sqlIdentifier(token: string | undefined): string | undefined {
-  const match = /^(?:([a-z_]\w*)|"([a-z_]\w*)"|`([a-z_]\w*)`)$/.exec(token ?? "");
-  return match?.[1] ?? match?.[2] ?? match?.[3];
 }
 
 function sqlMember(
@@ -286,6 +220,8 @@ export class GoDomainProvider implements DomainProvider {
     let active: FunctionScope | undefined;
     let osVisible = false;
     let sqlDb = false;
+    /** String tokens already read as an argument of a known `*sql.DB` call. */
+    const handled = new Set<number>();
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i];
       if (token === undefined) continue;
@@ -344,11 +280,15 @@ export class GoDomainProvider implements DomainProvider {
       }
       const sql = tokens[argument]?.value;
       if (sql === undefined || ![",", ")"].includes(tokens[argument + 1]?.text ?? "")) continue;
-      for (const table of sqlTables(sql)) edges.push({
-        sourceUri, targetUri: `sql://table/${table}`, kind: "reads_table",
-        line: token.line, provenance: "cross_boundary_exact", confidence: 0.95,
-      });
+      handled.add(argument);
+      if (looksLikeSql(sql, true)) edges.push(...queryEdges(sql, { sourceUri, line: tokens[argument]?.line ?? token.line, confidence: 0.95 }));
     }
+    // Queries also reach the database through pgx, sqlx or a constant, so any literal that is plainly SQL counts.
+    tokens.forEach((token, i) => {
+      if (token.value === undefined || handled.has(i) || !looksLikeSql(token.value, false)) return;
+      const scope = scopes.find((s) => token.offset >= s.start && token.offset < s.end);
+      edges.push(...queryEdges(token.value, { sourceUri: scope?.uri ?? fileUri, line: token.line, confidence: 0.9 }));
+    });
     return result;
   }
 }

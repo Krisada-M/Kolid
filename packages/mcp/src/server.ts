@@ -2,6 +2,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import {
   computeReverseImpact,
   detectCycles,
+  findBrokenContracts,
   exploreSymbols,
   formatFileSkeleton,
 } from "@kolid/analyze";
@@ -176,11 +177,17 @@ export function invokeKolidMcpTool(
             });
           }
         }
+        const broken = findBrokenContracts(view);
         const truncated = changedFiles.length > 20;
         const text = [
           `Changed files in delta overlay: ${changedFiles.length} (truncated=${String(truncated)})`,
           ...changes.slice(0, 20).map((c) => `  ${c.status.padEnd(8)} ${c.filePath}`),
           ...impactedTargets.map((t) => `  - ${t.filePath}: risk=${t.risk}, upstream=${t.hopCount}`),
+          ...(broken.length > 0 ? [`Broken contracts: ${broken.length}`] : []),
+          ...broken.slice(0, 50).map(
+            (b) =>
+              `  ${b.certain ? "BROKEN" : "UNKNOWN"} ${b.user.filePath}:${b.user.line} ${b.user.sourceUri} uses ${b.contractUri}, removed at ${b.removedAt.filePath}:${b.removedAt.line}`,
+          ),
         ].join("\n") + "\n";
 
         return {
@@ -189,6 +196,7 @@ export function invokeKolidMcpTool(
             changedFiles,
             changes: changes.map(({ filePath, status }) => ({ filePath, status })),
             impactedTargets,
+            brokenContracts: broken,
             truncated,
             partial: truncated,
           },
