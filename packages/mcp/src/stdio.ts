@@ -27,9 +27,10 @@ const TOOL_SCHEMAS: Record<KolidMcpToolName, Record<string, unknown>> = {
   kolid_explore: {
     type: "object",
     properties: {
-      query: { type: "string", description: "Symbol name or keyword to search" },
+      query: { type: "string", description: "Symbol names, Class.method, URIs, or a question that contains them" },
       filePath: { type: "string", description: "Relative path to return File API Skeleton" },
       limit: { type: "integer", minimum: 1, maximum: 50 },
+      maxChars: { type: "integer", minimum: 1000, maximum: 60000, description: "Size limit of the answer (default 16000)" },
     },
   },
   kolid_impact: {

@@ -314,7 +314,7 @@ export class UnifiedReadView {
 
     const deltaCountRow =
       this.deltaDb !== undefined
-        ? (this.deltaDb.prepare("SELECT COUNT(*) AS cnt FROM files").get() as
+        ? (this.deltaDb.prepare("SELECT COUNT(*) AS cnt FROM delta_files WHERE status <> 'deleted'").get() as
             | { cnt?: number }
             | undefined)
         : undefined;

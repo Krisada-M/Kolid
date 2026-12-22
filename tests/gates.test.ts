@@ -51,6 +51,17 @@ describe("Proof of Done", () => {
     assert.equal(r.kolid("affected").stdout, "test/cart.test.ts\n");
   });
 
+  it("follows .mjs and .cjs modules", (t) => {
+    const r = repo(t, {
+      "kolid.json": files["kolid.json"],
+      "lib/a.cjs": "exports.a = () => 1;\n",
+      "lib/b.mjs": 'import { a } from "./a.cjs";\nexport const b = () => a();\n',
+      "test/b.test.mjs": 'import { b } from "../lib/b.mjs";\nb();\n',
+    });
+    r.write("lib/a.cjs", "exports.a = () => 2;\n");
+    assert.equal(r.kolid("affected").stdout, "test/b.test.mjs\n");
+  });
+
   it("blocks until the tests pass on this exact code", (t) => {
     const r = repo(t, files);
     assert.equal(r.stop().status, 0, "nothing changed yet");
@@ -180,4 +191,59 @@ it("reports a base written by another version as outdated and rebuilds it for a 
   assert.match(r.kolid("status").stdout, /Outdated/);
   assert.equal(r.kolid("check").status, 0);
   assert.doesNotMatch(r.kolid("status").stdout, /Outdated/);
+});
+
+it("relinks unchanged callers when a method moves to a base class, without reporting them as changed", (t) => {
+  const r = repo(t, {
+    "kolid.json": config({}),
+    "src/base.ts": "export class Base {}\n",
+    "src/child.ts": 'import { Base } from "./base";\nexport class Child extends Base {\n  run() { return 1; }\n}\n',
+    "src/index.ts": 'export * from "./child";\n',
+    "src/app.ts": 'import { Child } from "./index";\nexport const app = () => new Child().run();\n',
+  });
+  r.kolid("index");
+  r.write("src/base.ts", "export class Base {\n  run() { return 1; }\n}\n");
+  r.write("src/child.ts", 'import { Base } from "./base";\nexport class Child extends Base {}\n');
+  assert.match(r.kolid("impact", "Base.run").stdout, /src\/app\.ts#app -\[calls\]-> ts:\/\/src\/base\.ts#Base\.run/);
+  const diff = r.kolid("diff").stdout;
+  assert.match(diff, /Changed files in delta overlay: 2/);
+  assert.doesNotMatch(diff, /app\.ts/);
+  r.git("checkout", "-q", "src");
+  assert.match(r.kolid("impact", "Child.run").stdout, /src\/app\.ts#app -\[calls\]-> ts:\/\/src\/child\.ts#Child\.run/);
+});
+
+it("answers Cursor with a follow-up message instead of an exit code", (t) => {
+  const r = repo(t, { "a.ts": "export const a = 1;\n", "kolid.json": config({ style: { constraints: { forbidAny: true } } }) });
+  r.write("a.ts", "export const a: any = 1;\n");
+  const cursor = (loop_count: number) =>
+    spawnSync(process.execPath, [CLI, "hook", "stop", "--format", "cursor"], {
+      cwd: r.root, encoding: "utf8", input: JSON.stringify({ conversation_id: "c", status: "completed", loop_count }), env: { ...process.env, CLAUDE_PROJECT_DIR: "" },
+    });
+  const blocked = cursor(0);
+  assert.equal(blocked.status, 0);
+  assert.match(JSON.parse(blocked.stdout).followup_message, /style-forbid-any at a\.ts:1/);
+  assert.equal(cursor(2).stdout, "{}\n", "gives up after the configured retries");
+});
+
+it("explains the symbols a question names in one answer", (t) => {
+  const r = repo(t, {
+    "src/a.ts": 'import { b } from "./b";\nexport function start() {\n  return b();\n}\n',
+    "src/b.ts": 'import { finish } from "./c";\nexport const b = () => finish();\n',
+    "src/c.ts": "export function finish() {\n  return 42;\n}\n",
+    "kolid.json": config({}),
+  });
+  r.kolid("index");
+  const ask = (args: object) => {
+    const out = spawnSync(process.execPath, [CLI, "mcp"], {
+      cwd: r.root, encoding: "utf8", env: { ...process.env, NODE_NO_WARNINGS: "1" },
+      input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kolid_explore", arguments: args } })}\n`,
+    });
+    return JSON.parse(out.stdout.trim().split("\n")[0] ?? "{}").result.content[0].text as string;
+  };
+  const text = ask({ query: "How does start reach finish?" });
+  assert.match(text, /Path: ts:\/\/src\/a\.ts#start -> ts:\/\/src\/b\.ts#b -> ts:\/\/src\/c\.ts#finish/);
+  assert.match(text, /Used by:\n {2}ts:\/\/src\/b\.ts#b \[calls\] src\/b\.ts:2/);
+  assert.match(text, /2\t {2}return 42;/);
+  assert.ok(ask({ query: "start finish", maxChars: 1000 }).length < 1400);
+  assert.match(ask({ query: "nothingLikeThis" }), /No symbols matched/);
 });

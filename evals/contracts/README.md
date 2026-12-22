@@ -30,6 +30,7 @@ node evals/contracts/replay.mjs /tmp/coder list.tsv    # "<commit>\t<migration p
 | **All** | **257** | **1 (0.4%)** | **71** | **975 / 975** |
 
 - The gate rules were tuned on the first four projects. On the other six, the first run blocked 3 of 118 commits (2.5%). Two came from a clean-up script that is not a migration, which led to the rule that a history must have created what it drops.
-- Both remaining blocks are tests that rebuild an old schema on purpose.
+- The one remaining block is a test helper that recreates the dropped columns on purpose.
+- memos drops a table and rewrites its schema snapshot in the same commit, so its history no longer shows who made the table and the gate only warns.
 - hyperswitch (Diesel) and formbricks (Prisma) build queries without SQL text, so the gate sees nothing there. It neither blocks nor protects.
 - A confirmed file is not a confirmed line: the commit may have changed that file for another reason.

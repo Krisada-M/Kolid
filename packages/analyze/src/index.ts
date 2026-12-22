@@ -18,3 +18,4 @@ export { affectedFiles, fileImports, oneWayDirections } from "./files.js";
 export type { FileImport, ImportDirection } from "./files.js";
 export { findBrokenContracts } from "./contracts.js";
 export type { BrokenContract } from "./contracts.js";
+export { describeSymbols } from "./describe.js";

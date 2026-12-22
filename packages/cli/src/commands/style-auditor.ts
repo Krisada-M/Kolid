@@ -10,7 +10,7 @@ export const STYLE_TOOL_NAME = "kolid-style";
 const SKIPPED_DIRS: Record<string, true> = {
   ".git": true, node_modules: true, dist: true, target: true, ".kolid": true, ".next": true, coverage: true,
 };
-const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx)$/;
+const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const BARE_BUILTINS: Record<string, true> = {
   fs: true, "fs/promises": true, path: true, "path/posix": true, os: true, crypto: true,
   child_process: true, url: true, util: true, http: true, https: true, stream: true,

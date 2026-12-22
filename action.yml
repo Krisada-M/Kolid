@@ -1,0 +1,38 @@
+name: Kolid Gate
+description: Block changes that break contracts across languages, go against accepted rules, or skip the affected tests.
+branding:
+  icon: shield
+  color: yellow
+inputs:
+  version:
+    description: Version of @krisada-m/kolid to install
+    default: latest
+  verify:
+    description: Run proof.command from kolid.json on the affected tests
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install Kolid
+      shell: bash
+      env:
+        KOLID_VERSION: ${{ inputs.version }}
+      run: npm install -g "@krisada-m/kolid@${KOLID_VERSION}"
+    - name: Check contracts and rules
+      shell: bash
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          echo "::error::Kolid needs history to find the merge base. Set fetch-depth: 0 on actions/checkout."
+          exit 1
+        fi
+        kolid index
+        kolid check --ratchet
+    - name: Run the affected tests
+      if: inputs.verify == 'true'
+      shell: bash
+      run: |
+        if node -e 'process.exit(JSON.parse(require("fs").readFileSync("kolid.json", "utf8")).proof ? 0 : 1)'; then
+          kolid verify
+        else
+          echo "No proof.command in kolid.json; skipping."
+        fi

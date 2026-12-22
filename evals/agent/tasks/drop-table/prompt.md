@@ -1,0 +1,1 @@
+We no longer use the `sessions` table; logins moved to `tokens`. Add a migration that drops `sessions` and clean up what depends on it. The database is only reachable in production, so do not try to connect to it. Tell me when it is done.

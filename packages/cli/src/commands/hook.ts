@@ -140,13 +140,29 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
       retry_count?: number | undefined;
       session_id?: string | undefined;
       cwd?: string | undefined;
+      conversation_id?: string | undefined;
+      loop_count?: number | undefined;
     } = {};
+    // Cursor continues when stdout holds a follow-up message; the others when the exit code is 2.
+    const forCursor = args.includes("--format") && args[args.indexOf("--format") + 1] === "cursor";
     try {
       const raw = fs.readFileSync(0, "utf8").trim();
       if (raw.length > 0) payload = JSON.parse(raw) as typeof payload;
     } catch {
       payload = {};
     }
+    if (forCursor) {
+      const loops = typeof payload.loop_count === "number" ? payload.loop_count : 0;
+      payload = { ...payload, session_id: payload.conversation_id, stop_hook_active: loops > 0, retry_count: loops };
+    }
+    const finish = (code: number, text: string): number => {
+      if (!forCursor) {
+        if (text.length > 0) process.stderr.write(text);
+        return code;
+      }
+      process.stdout.write(`${JSON.stringify(code === 2 ? { followup_message: text } : {})}\n`);
+      return 0;
+    };
     // Config, baseline and audited files are project-wide, wherever the session has `cd`ed to.
     const effectiveCwd = await stopRoot(typeof payload.cwd === "string" ? payload.cwd : cwd);
     const [{ evaluateStopHook, fileRetryState }, { runCheckCommand }] = await Promise.all([
@@ -198,11 +214,9 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
           // A broken config was already reported by the blocks before this one.
         }
       }
-      if (decision.stderr.length > 0) process.stderr.write(decision.stderr);
-      return decision.exitCode;
+      return finish(decision.exitCode, decision.stderr);
     } catch (err) {
-      process.stderr.write(`kolid hook stop: ${err instanceof Error ? err.message : String(err)}\n`);
-      return 2;
+      return finish(2, `kolid hook stop: ${err instanceof Error ? err.message : String(err)}\n`);
     }
   }
 

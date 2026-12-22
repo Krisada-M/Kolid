@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   computeReverseImpact,
+  describeSymbols,
   detectCycles,
   findBrokenContracts,
   exploreSymbols,
@@ -30,7 +32,7 @@ export const KOLID_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "kolid_explore",
     description:
-      "Search symbols with monorepo scope-balanced ranking or return a compact File API Skeleton.",
+      "Answer a question about code in one call. Name symbols in `query` to get their source, callers, callees and the call path between them; other words search by name. `filePath` returns a compact outline of a file.",
     readOnlyHint: true,
   },
   {
@@ -137,8 +139,22 @@ export function invokeKolidMcpTool(
           (r) =>
             `[${r.scope}${r.isTest ? "/test" : ""}] ${r.node.kind} ${r.node.name} (${r.node.filePath}:${r.node.startLine}) <${r.node.symbolUri}> [${r.node.provenance}:${r.node.confidence.toFixed(2)}]`,
         );
+        const maxChars = typeof args["maxChars"] === "number" ? Math.min(Math.max(args["maxChars"], 1000), 60_000) : 16_000;
+        const detail = describeSymbols(view, query, {
+          maxChars,
+          read: (path) => {
+            try {
+              return readFileSync(resolve(ctx.worktreeRoot, assertSafeRelativePath(ctx.worktreeRoot, path)), "utf8");
+            } catch {
+              return undefined;
+            }
+          },
+        });
         return {
-          text: lines.length > 0 ? lines.join("\n") + "\n" : `No symbols matched "${query}".\n`,
+          text:
+            lines.length === 0 && detail === ""
+              ? `No symbols matched "${query}".\n`
+              : [lines.join("\n"), detail.trimEnd()].filter((part) => part !== "").join("\n\n") + "\n",
           structuredContent: { mode: "search", query, count: results.length, results },
         };
       }

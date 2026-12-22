@@ -172,3 +172,41 @@ describe("kolid setup omp|agy|all", () => {
     assert.equal(runSetup(["agy", "--http"], { cwd, home }).status, 1);
   });
 });
+
+describe("kolid setup claude|codex|cursor", () => {
+  const read = (...p: string[]) => fs.readFileSync(path.join(...p), "utf8");
+  it("adds MCP, skills and the Stop hook next to the user's own settings, once", () => {
+    const home = makeTempDir("kolid-setup-home-");
+    const cwd = makeTempDir("kolid-setup-cwd-");
+    fs.mkdirSync(path.join(cwd, ".codex"));
+    fs.mkdirSync(path.join(cwd, ".cursor"));
+    fs.writeFileSync(path.join(cwd, ".codex", "config.toml"), 'model = "x"\n[mcp_servers.other]\ncommand = "o"');
+    fs.writeFileSync(path.join(cwd, ".cursor", "hooks.json"), JSON.stringify({ version: 1, hooks: { stop: [{ command: "mine" }] } }));
+    for (const target of ["claude", "codex", "cursor"]) {
+      const dry = runSetup([target, "--project", "--dry-run"], { cwd, home });
+      assert.equal(dry.status, 0, dry.stderr);
+    }
+    assert.equal(fs.existsSync(path.join(cwd, ".mcp.json")), false);
+    for (const target of ["claude", "codex", "cursor", "claude", "codex", "cursor"]) {
+      const out = runSetup([target, "--project"], { cwd, home });
+      assert.equal(out.status, 0, out.stderr);
+    }
+    assert.equal(read(cwd, ".codex", "config.toml"), 'model = "x"\n[mcp_servers.other]\ncommand = "o"\n\n[mcp_servers.kolid]\ncommand = "kolid"\nargs = ["mcp"]\n');
+    assert.deepEqual(JSON.parse(read(cwd, ".codex", "hooks.json")), { hooks: { Stop: [{ hooks: [{ type: "command", command: "kolid hook stop" }] }] } });
+    assert.deepEqual(JSON.parse(read(cwd, ".cursor", "hooks.json")).hooks.stop, [{ command: "mine" }, { command: "kolid hook stop --format cursor" }]);
+    assert.deepEqual(JSON.parse(read(cwd, ".cursor", "mcp.json")).mcpServers.kolid, { command: "kolid", args: ["mcp"] });
+    assert.equal(JSON.parse(read(cwd, ".claude", "settings.json")).hooks.Stop.length, 1);
+    for (const dir of [".claude", ".agents", ".cursor"]) assert.ok(fs.existsSync(path.join(cwd, dir, "skills", "kolid", "SKILL.md")), dir);
+  });
+
+  it("changes nothing when a config cannot be merged safely", () => {
+    const home = makeTempDir("kolid-setup-home-");
+    const cwd = makeTempDir("kolid-setup-cwd-");
+    fs.mkdirSync(path.join(cwd, ".codex"));
+    fs.writeFileSync(path.join(cwd, ".codex", "config.toml"), 'mcp_servers = { other = { command = "o" } }\n');
+    const out = runSetup(["codex", "--project"], { cwd, home });
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /by hand/);
+    assert.equal(fs.existsSync(path.join(cwd, ".agents")), false);
+  });
+});

@@ -123,6 +123,83 @@ function upsertGraphMeta(db: SqliteDatabase, key: string, value: string): void {
   ).run(key, value);
 }
 
+/** A hub file can have thousands of importers; past this many, `kolid index` is the better tool. */
+const MAX_DEPENDENTS = 500;
+
+/**
+ * An unchanged file can link differently once a file it imports gains, loses or moves a symbol.
+ * Such files are parsed again into the overlay. They are listed in `graph_meta`, not `delta_files`,
+ * because nobody edited them.
+ */
+async function refreshDependents(
+  opts: ReconcileOptions,
+  root: string,
+  baseDb: SqliteDatabase,
+  deltaDb: SqliteDatabase,
+): Promise<void> {
+  const symbols = (db: SqliteDatabase, path: string): string =>
+    db
+      .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ? ORDER BY uri")
+      .all(path)
+      .map((r) => String(r["uri"]))
+      .join("\n");
+  const edited = deltaDb.prepare("SELECT relative_path FROM delta_files").all().map((r) => String(r["relative_path"]));
+  const reshaped = edited.filter((path) => symbols(baseDb, path) !== symbols(deltaDb, path));
+
+  const editedSet = new Set(edited);
+  const dependents = new Set<string>();
+  const importersOf = [baseDb, deltaDb].map((db) =>
+    db.prepare(
+      `SELECT DISTINCT f.relative_path AS path, e.kind AS kind FROM edges e JOIN files f ON f.id = e.file_id
+        WHERE e.target_uri = ? AND e.kind IN ('imports', 'imports_type', 'reexports')`,
+    ),
+  );
+  const seen = new Set(reshaped);
+  const queue = [...reshaped];
+  while (queue.length > 0 && dependents.size < MAX_DEPENDENTS) {
+    const target = `file://${queue.pop() as string}`;
+    for (const row of importersOf.flatMap((q) => q.all(target))) {
+      const path = String(row["path"]);
+      if (!editedSet.has(path)) dependents.add(path);
+      // A barrel passes the change on to whoever imports the barrel.
+      if (row["kind"] === "reexports" && !seen.has(path)) {
+        seen.add(path);
+        queue.push(path);
+      }
+    }
+  }
+
+  const parsed: Array<{ extracted: ExtractedFileResult; hash: string; size: number }> = [];
+  for (const path of [...dependents].slice(0, MAX_DEPENDENTS)) {
+    let buf: Buffer;
+    try {
+      buf = await readFile(resolve(root, path));
+    } catch {
+      continue;
+    }
+    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText: buf.toString("utf8"), sizeBytes: buf.length });
+    if (extracted !== undefined) parsed.push({ extracted, hash: hashContent(buf), size: buf.length });
+  }
+
+  const before = JSON.parse(readGraphMeta(deltaDb)["dependents"] ?? "[]") as string[];
+  if (before.length === 0 && parsed.length === 0) return;
+  runImmediateTransaction(deltaDb, () => {
+    for (const path of before) {
+      if (editedSet.has(path)) continue;
+      deleteFileArtifacts(deltaDb, path);
+      deltaDb.prepare("DELETE FROM tombstones WHERE relative_path = ?").run(path);
+    }
+    const nowMs = Date.now();
+    for (const { extracted, hash, size } of parsed) {
+      upsertExtractedFile(deltaDb, extracted, { contentHash: hash, mtimeMs: 0, sizeBytes: size, nowMs });
+      deltaDb
+        .prepare("INSERT OR REPLACE INTO tombstones(relative_path, reason, updated_at_ms) VALUES (?, 'modified', ?)")
+        .run(extracted.relativePath, nowMs);
+    }
+    upsertGraphMeta(deltaDb, "dependents", JSON.stringify(parsed.map((p) => p.extracted.relativePath)));
+  });
+}
+
 /**
  * 4-Case Incremental Reconcile for Multi-Branch & Worktree Delta Overlays:
  * 1. Deleted -> tombstone('deleted')
@@ -449,6 +526,8 @@ export async function reconcileWorktree(
       upsertGraphMeta(deltaDb, "head_sha", headSha);
       upsertGraphMeta(deltaDb, "last_reconcile_ms", String(nowMs));
     });
+
+    if (changed) await refreshDependents(opts, root, baseDb, deltaDb);
 
     return {
       status: "reconciled",

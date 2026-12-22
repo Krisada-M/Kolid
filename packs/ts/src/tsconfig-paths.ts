@@ -8,7 +8,7 @@ export interface TsPathAliases {
   paths: Record<string, string[]>;
 }
 
-const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
+const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js"];
 const aliasCache = new Map<RepoFiles, TsPathAliases | null>();
 
 // Strips comments and trailing commas but leaves strings alone: "packages/*/src" holds no comment.

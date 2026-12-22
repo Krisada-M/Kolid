@@ -28,7 +28,7 @@ import { clearTsAliasCache, resolveTsImportPath, tsPathAliasesFor } from "./tsco
 import { ELEMENT_CALLBACKS, TypeResolver, type Env, type Local } from "./type-resolver.js";
 import { clearWorkspaceCache } from "./workspace-resolver.js";
 
-const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"] as const;
+const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 
 const isSource = (path: string): boolean => TS_EXTS.some((ext) => path.endsWith(ext));
 const makeFileUri = (relPath: string): string => `file://${relPath}`;

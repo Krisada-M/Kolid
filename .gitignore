@@ -4,3 +4,4 @@ dist/
 *.tsbuildinfo
 *.tgz
 .claude/
+evals/agent/last-run.json
