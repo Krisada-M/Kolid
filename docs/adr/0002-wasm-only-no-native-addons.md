@@ -13,4 +13,4 @@
   - The grammar loads on the first TypeScript file. `hook` and `status` never load it.
   - Syntax nodes are copied to plain objects and the tree is deleted in `finally`, so no WASM memory outlives a parse.
   - Method calls link only when imports, written types and simple initialisers identify the receiver. Unknown receivers produce no edge: there is no matching by name alone.
-  - Known limit: a delta overlay re-reads changed files only. If a base class gains or loses a method, unchanged callers keep the old link until the next `kolid index`.
+  - When a changed file gains or loses symbols, its importers are parsed again into the overlay, up to 500 files.

@@ -1,217 +1,129 @@
 # Kolid
 
-> **Mission:** ยุบสคริปต์ 4 เครื่องมือ (`codegraph` + `gitnexus` + `cgc` + `graft`) และ KSD v1 (`ksd-engineering` + `ksd-intelligence`) ให้เหลือ **Deterministic Engineering Control Plane ตัวเดียว** บน Clean-Room Monorepo (Node.js 22.5+ / `node:sqlite`) ที่รองรับ **TypeScript, Rust, SQL, JSON** แบบไม่เพี้ยนตอนสลับ branch/worktree
+**Your coding agent can't say "done" while the work is still broken.**
 
-## ความต้องการของระบบ
-- **Node.js `>= 22.5.0`** (ใช้ `node:sqlite` ในตัว, zero native addons, zero runtime dependencies)
-- รองรับ **Bun `1.4+`** สำหรับรัน CLI ได้เช่นกัน
+Kolid checks an agent's work when it tries to stop. It blocks when:
 
-## ติดตั้ง (Global CLI)
+- a migration drops or renames a table or column that TypeScript, Go, Rust or SQL query files still use
+- the tests that reach the change have not passed on this exact code
+- new code goes against a rule you accepted for this repository
 
-After the first public npm release, install the prebuilt package from npmjs.com:
+It is deterministic and runs on your machine: no model, no account, no telemetry.
+
+[ภาษาไทย](README.th.md) · [Roadmap](docs/tickets/v0.2-gate.md)
+
+```text
+[kolid-stop] BLOCKED: 3 new SARIF violation(s) detected.
+  - go/store.go:5 Total still uses invoices.amount, removed at migrations/002_drop.sql:1
+  - rust/src/lib.rs:3 mark_paid still uses invoices.amount, removed at migrations/002_drop.sql:1
+  - src/invoices.ts:1 list still uses invoices.amount, removed at migrations/002_drop.sql:1
+```
+
+## Quick start
+
+Needs Node.js 22.5 or newer.
 
 ```bash
 npm install -g @krisada-m/kolid
-```
 
-If you previously installed from GitHub Packages, remove the old `@krisada-m` registry
-mapping from your npm configuration before installing from npmjs.com.
-
-To install from Git source instead (npm 12+):
-
-```bash
-npm install -g --allow-git=root --allow-scripts=@krisada-m/kolid github:Krisada-M/Kolid
-```
-
-ถอนการติดตั้ง:
-```bash
-npm uninstall -g @krisada-m/kolid
-```
-
-ติดตั้งจากเครื่องที่ clone repo ไว้ (สำหรับพัฒนา):
-```bash
-pnpm install
-pnpm build:npm
-npm install -g .
-```
-
-## วิธีใช้งาน
-
-### 1. เริ่มต้นในโปรเจกต์
-```bash
-cd /path/to/your-project
-
-# สร้าง kolid.json และผูก PreToolUse hook เข้า .claude/settings.json
-# (abort ทันทีถ้าเจอ symlink, JSON เสีย หรือ merge conflict markers)
-kolid init
-
-# สร้าง Base Store (รองรับ TS/JS, Rust, SQL, JSON, Go; อัตโนมัติย้ายออกจาก WSL2 /mnt/* ไป $XDG_CACHE_HOME)
-# base-<sha>.db อ่านจาก commit ที่ merge-base เท่านั้น; ไฟล์ที่แก้ค้าง/untracked ไปอยู่ใน Delta Overlay
+cd your-project
+kolid init                       # writes kolid.json
+kolid setup claude --project     # or codex, cursor: MCP, skills and the Stop hook
 kolid index
-# HUD บน TTY: KOLID_ACCENT=gold|cyan|emerald|violet|crimson|mono; NO_COLOR=1 หรือจอแคบ < 72 คอลัมน์ = ASCII 1 บรรทัด
-# ไม่มี output บน stderr เมื่อ non-TTY, CI=true, TERM=dumb, --no-progress หรือ --quiet
 ```
 
-หลังอัปเกรด Kolid ให้รัน `kolid index` ใหม่หนึ่งครั้ง เพราะ Base Store เดิมยังเก็บกราฟจาก extractor รุ่นเก่า
+Codex asks you to trust new hooks: open `/hooks` once. For `omp` and `agy`, use `kolid setup omp|agy`.
 
-ดูตัวอย่างการตั้งค่าได้ที่ `kolid.example.json` (schema: `kolid.schema.json`)
+Upgrading? Run `kolid index` once. `kolid status` tells you when an index is outdated.
 
-### 2. วิเคราะห์กราฟโค้ด
-```bash
-# ดูสถานะ Base Store / Delta Overlay / tombstones / ไฟล์ที่ parse ไม่ผ่าน
-kolid status
-# + coverage ของโค้ดที่รองรับ (แยกไฟล์ non-code ออก), คุณภาพกราฟ และ worktree sync (in-sync | drift-detected)
-kolid status --coverage [--json]
+## The three gates
 
-# ดูผลกระทบย้อนกลับ (upstream blast radius) พร้อม provenance, confidence และ risk (LOW/MEDIUM/HIGH/UNKNOWN)
-kolid impact <symbol-or-path>
-# ตัวอย่าง: kolid impact sql://table/users
+### Contracts
 
-# สรุปผลกระทบจากการเปลี่ยนแปลงใน worktree ปัจจุบันเทียบกับ Base Store
-kolid diff
+On by default in new configs (`"contracts": true`). Kolid replays your `.sql` migrations and resolves each query to the columns it uses. It reports only what the current work changed.
+
+When it cannot be sure, it warns in `kolid diff` and does not block: `SELECT *`, an unqualified column in a join, or a table that another database also defines.
+
+It reads SQL text. Queries built by an ORM such as Prisma, Diesel or Drizzle are not seen.
+
+### Proof of done
+
+```json
+{ "proof": { "command": "pnpm vitest run {files}" } }
 ```
-
-กราฟ TypeScript/JavaScript มี edge เหล่านี้:
-
-| Edge | ความหมาย |
-| :--- | :--- |
-| `calls` | เรียกฟังก์ชัน, method (`Class.method`) หรือ constructor |
-| `renders` | ใช้เป็น JSX element |
-| `references` | ส่งฟังก์ชันหรือ class เป็นค่า เช่น `app.use(handler)` |
-| `extends`, `implements` | สืบทอด class หรือ interface |
-| `dispatches` | เรียกผ่าน type แม่แล้วอาจไปถึง method นี้ |
-
-`kolid impact` รับ URI, ชื่อ หรือ `Class.method` ถ้าชื่อซ้ำจะรวมผลของทุก definition และแสดงรายการ URI ให้เลือก
-
-### 3. SARIF 2.1.0 One-Way Ratchet & Git Merge Driver
-```bash
-# ตรวจไฟล์ SARIF เทียบกับ baseline (บล็อกเฉพาะ finding ใหม่ และหด baseline อัตโนมัติเมื่อของเก่าหาย)
-kolid check --input report.sarif --ratchet
-
-# ระบุ baseline path / severity / อัปเดต baseline
-kolid check --input report.sarif --baseline .kolid/baseline.sarif --fail-on error --update-baseline
-
-# Git merge driver สำหรับรวม .kolid/baseline.sarif (O ∩ A ∩ B)
-kolid baseline merge <base:%O> <ours:%A> <theirs:%B> [path:%P]
-```
-
-> `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วน `sarif.tools` จาก `kolid.json` จะรันใน `kolid check` และ `kolid hook stop` เฉพาะเมื่อผ่าน trust gate (`--allow-plugins` หรือ `KOLID_ALLOW_PLUGINS=1`)
-
-With `style` configured in `kolid.json`, `kolid check` includes style findings unless you supply `--input`.
 
 ```bash
-kolid style init
-kolid style check --ratchet
+kolid affected     # test files that reach the current change
+kolid verify       # runs them and records the result for this exact code
 ```
 
-`kolid style init` adds the `matt-result-clean` profile and creates `.kolid/style.md`. `--force` refreshes the guide and leaves your existing style configuration intact. `kolid style check` audits files Git does not ignore (`git ls-files -co --exclude-standard`). Function length, nesting depth, parameter count, and the Result pattern are review and authoring guidelines in `.kolid/style.md`; `kolid-review` checks them, SARIF does not.
+The Stop hook only compares the record with your code; it never runs a command from the repository. Any later edit, except to Markdown, makes the record stale. `{dirs}` passes directories instead, for `go test {dirs}`.
 
-An unsafe or invalid `kolid.json` makes `kolid check` and `kolid style` exit `2`; blocking findings exit `1`.
+### Rules from your own code
 
-### 4. ติดตั้ง Skills & MCP เข้า `omp` และ `agy`
 ```bash
-kolid setup omp              # ~/.omp/agent/skills/kolid* + ~/.omp/agent/mcp.json
-kolid setup agy              # ~/.gemini/config/skills/kolid* + ~/.gemini/config/mcp_config.json
-kolid setup all              # ติดตั้งทั้งคู่ในคำสั่งเดียว
-kolid setup all --project    # ติดตั้งเฉพาะในโปรเจกต์ปัจจุบัน (.omp/, .mcp.json, .agents/)
-kolid setup agy --http 3847  # ตั้งค่าใช้ Shared Stateless HTTP MCP สำหรับ /swarm
-kolid setup all --dry-run    # ตรวจแผนโดยไม่เขียนไฟล์
+kolid style learn
 ```
 
-Use `kolid plugin list` to inspect repo plugins and integration status. `kolid plugin sync --target all --scope project --dry-run` previews symlinks and MCP changes. Remove `--dry-run` to apply them. Without `--scope`, sync targets your home directory. For `omp`, sync also links the extension (`extensions/kolid`), which shows index coverage, worktree drift, and style errors under the footer and needs `kolid` on your `PATH`. The line animates while edit and command tools run; `/kolid-pulse` plays one cycle to check redraws and colors. When a project has `.kolid/style.md` or a `style` field in `kolid.json`, the extension adds the guide to the agent's system prompt and runs `kolid style check` after file edits, returning violations to the agent at most twice per prompt. It never changes the baseline; in a project with existing violations, record them once with `kolid style check --update-baseline`. `/kolid-style strict|warn|off` changes this; `KOLID_ACCENT` (`gold`, `cyan`, `emerald`, `violet`, `crimson`, `mono`) sets the accent color and `NO_COLOR` switches to plain ASCII. Sync keeps an existing `mcpServers.kolid` entry as is (HTTP transport, `env`, custom command) and prints `MCP: existing entry kept`; pass `--force-mcp` to replace it with the default stdio entry.
+```text
+file-naming
+  file names use kebab-case: 1265 follow, 0 do not
+imports:packages/common->packages/core
+  packages/common does not import from packages/core: 228 follow, 0 do not
+```
 
-Repo plugins are disabled by default. `index`, `impact`, and `diff` can load domain plugins. `check` and the Stop hook can run checker plugins and `sarif.tools` commands unless you supply `--input`. To opt in, pass `--allow-plugins` or set `KOLID_ALLOW_PLUGINS=1`. Enable plugins only in repositories you trust. The entry path is confined to the repository, but the code runs with your process permissions.
+Nothing changes until you accept a rule with `--accept <id>`. Existing exceptions stay; only new ones block. `kolid style init` adds a preset that follows your naming, and you can limit function length, nesting and parameters in `style.constraints`.
 
-If `kolid.json` has merge conflict markers or invalid JSON, `kolid hook pre-tool` still enforces the default protected paths and allows only edits to `kolid.json` itself (file-edit tools, or `git checkout|restore [--theirs|--ours] kolid.json`). A symlinked `kolid.json` blocks every tool call.
+## Code graph
 
-Add a `plugins` array to `kolid.json`. Each entry needs `id`, `type` (`domain` or `checker`), and a repository-relative `module` path. Use `enabled: false` to skip an entry. A domain module exports a `DomainProvider` as `default` or `provider`. A checker exports `default` or `check`, receives `{ repoRoot, files }`, and returns a SARIF 2.1.0 object or JSON string.
-
-A domain provider whose `extract` returns `unresolvedRefs` **must** implement `resolveModule`. Without it those refs are never linked: Kolid does not match by name alone.
-
-- Write each ref's `targetName` as `<module>#<name>` and set `nameTail` to `<name>`.
-- `resolveModule({ repoRoot, relativePath, specifier, files })` returns the repo-relative file that `specifier` means from `relativePath`, or `undefined` for external modules.
-- When `files` is set (indexing a commit), read other files only through it, in both `resolveModule` and `extract`. Reading from disk would leak uncommitted content into the base store.
-
-Trusted domain plugins use a separate graph cache keyed by worktree, ordered enabled domains, and each validated entry module's bytes. `index`, `impact`, and `diff` select that cache with `--allow-plugins` or `KOLID_ALLOW_PLUGINS=1`; without active trusted domains they use the default cache. `status` and MCP use the default cache. Build a trusted cache with `kolid index --allow-plugins` before querying it. Rebuild after changing domain plugin configuration or code, including imported modules: the key tracks entry module bytes, not transitive imports. Use `kolid index` with `KOLID_ALLOW_PLUGINS` unset to rebuild the default cache.
-
-### 5. MCP Server (5 Read-Only Tools)
 ```bash
-kolid mcp
+kolid impact Server.addRoute     # who is affected, with file and confidence
+kolid diff                       # impact of the current work
 ```
 
-เปิด MCP server ผ่าน stdio (JSON-RPC 2.0) โดยมี 5 tools (ทุกตัวเป็น read-only):
-- `kolid_explore` (`query` หรือ `filePath`) — ค้นหา symbol หรือดู File API Skeleton
-- `kolid_impact` (`target`, `maxDepth`) — ดู blast radius พร้อม `provenance` และ `confidence`
-- `kolid_diff` — สรุปผลกระทบจากไฟล์ที่แก้ใน delta overlay
-- `kolid_check` — ตรวจ import cycles (Tarjan SCC)
-- `kolid_status` — ดูจำนวน base/delta/tombstones และ `failedFiles`
+The MCP server (`kolid mcp`) has five read-only tools. `kolid_explore` returns the source, callers, callees and call path of the symbols you name.
 
-*(โมดูล HTTP MCP server `startStatelessMcpHttpServer` มีอยู่ใน `@kolid/mcp` แล้ว แต่ยังไม่ต่อ flag `--http` ใน CLI)*
+| Language | Symbols and calls | SQL in code |
+| :-- | :-- | :-- |
+| TypeScript, JavaScript | functions, methods, JSX, inheritance, callbacks | yes |
+| Go | declarations | yes |
+| Rust | declarations | yes |
+| SQL | tables, columns, policies, named queries | yes |
+| JSON | keys | - |
 
-### 6. Hooks & Agent Skill
-```bash
-kolid hook pre-tool                                      # บล็อกการแก้ protected paths (exit 2)
-kolid hook stop                                          # รัน SARIF ratchet gate จาก kolid.json พร้อม anti-loop guard
-kolid hook post-tool                                     # deprecated: does nothing, exits 0
-kolid hook worktree-remove [cacheRoot] <worktreeHash>    # ลบ delta.db ของ worktree ที่ปิดแล้ว
+## GitHub Action
+
+For agents without hooks, and for pull requests from people:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: Krisada-M/Kolid@main
 ```
 
-#### `pre-tool` is a guardrail, not a sandbox
+## How well it works
 
-It reads the command line before it runs, to stop an agent from editing protected paths by mistake. It does not contain a process that wants to get around it. Use OS permissions, containers or branch protection for that.
+- **Contracts:** across 257 merged commits from 10 open-source projects, 1 was blocked by mistake (0.4%). Applying only the migrations of those commits flagged 975 uses, all in files the real commit also changed. [Method and limits](evals/contracts/README.md)
+- **Callers named correctly, against the TypeScript compiler:** 100% of functions and 96.5% of methods in NestJS; 99.9% and 91.2% in Vue. CI fails if these drop. [Script](evals/callgraph/run.mjs)
+- **Not measured yet:** how much it reduces broken work by real agents. [The runner is ready](evals/agent/README.md)
 
-It follows literal `cd`, `git -C`, `env -C`, existing symlinks, recursive deletes and moves of a parent directory, `find -delete` / `-exec`, and `xargs` (blocked when the file names arrive at run time).
+## Limits
 
-It does not see writes made by:
+- The gate is a guardrail, not a sandbox. After `hooks.stopMaxRetries` blocks (2 by default) the agent may stop.
+- An agent that sets out to forge the test record can do it. `kolid verify` in CI is the check that counts.
+- Affected tests are chosen by file, so a change to a widely imported file selects many of them.
+- `kolid verify` runs `proof.command` from `kolid.json`. Use it in repositories you trust, like any test script.
 
-- interpreters and programs (`python -c`, `node -e`, `make`, scripts, git hooks)
-- `eval`, variables and command substitution used as file names (`F=.env; rm $F`), and shell globs that reach hidden paths
-- commands it does not model (`rsync`, `tar`, `git clean`, `git checkout .`, editors)
-- deleting a directory that only contains names protected at any depth (`rm -rf config` with `config/.env` inside)
-
-- **Agent Skill:** `skills/kolid/SKILL.md`
-- **Learnings (Synthetic Scars):** บันทึกบทเรียนที่ `.kolid/learnings/*.md` ด้วยฟิลด์ `touches:`, `Wound:`, `Trap:`, `Reflex:`
-
-## การพัฒนา & ตรวจสอบ (Monorepo)
+## Development
 
 ```bash
 pnpm install
-pnpm typecheck
-pnpm test
-pnpm test:invariants
-pnpm build:npm      # bundle code-split ESM ลง dist/npm/ (zero non-builtin deps)
-pnpm pack:npm       # creates krisada-m-kolid-<version>.tgz
+pnpm typecheck && pnpm test && pnpm test:invariants
 ```
 
-[CI](.github/workflows/ci.yml) checks `main` and pull requests. `pnpm test` benchmarks
-PreToolUse on the npm bundle after functional tests, with a 40 ms p95 budget.
+See [AGENTS.md](AGENTS.md), the [specification](docs/SPEC.md) and the [decisions](docs/adr).
 
-The [npm release workflow](.github/workflows/release.yml) verifies and smoke-tests the
-tarball before publishing it. Run it manually with **dry_run** enabled to test without
-publishing. For a tagged release, set `package.json` to a new version, merge to `main`,
-then push the matching tag. CI publishes to npmjs.com and attaches the tarball to the
-GitHub Release.
+## License
 
-Live releases require a [public source repository for npm provenance](https://docs.npmjs.com/generating-provenance-statements/#prerequisites)
-and an `npm-release` GitHub environment with an `NPM_TOKEN` secret. Use a granular
-npm token with publish access to `@krisada-m/kolid` and permission to bypass 2FA for CI.
-Restrict the environment to `main` and release tags, and configure reviewers where available.
-
-## สารบัญเอกสาร
-
-| ไฟล์ | เนื้อหา |
-| :--- | :--- |
-| `AGENTS.md` | Agent Operating Map และ Architecture Boundaries |
-| `GLOSSARY.md` | Ubiquitous Language (นิยามศัพท์กลางของ Kolid) |
-| `V1_WIRING_GUIDE.md` | คู่มือการต่อสาย Tickets #2–#6 |
-| `docs/SPEC.md` | Final Architecture & Engineering Specification (v0.1 → v1.0) |
-| `docs/MULTI_BRANCH_AND_MERGE_SPEC.md` | สเปก + Pseudocode ของ `reconcileWorktree()` และ Pure Custom Git Merge Driver |
-| `docs/ALGORITHMS.md` | สรุปอัลกอริทึมทั้งหมดแยกตามเลเยอร์พร้อม Time Complexity |
-| `docs/SQLITE_SCHEMA.sql` | สคีมา `node:sqlite` ตัวเต็มสำหรับ `base.db` และ `delta.db` |
-| `docs/WORKFLOW_SKILLS.md` | คู่มือจัดทัพสกิลแบบ Zero-Collision (`pstack` + `Osmani` + `Matt Pocock` + `Kolid`) |
-| `docs/tickets/v0.1-tracer-bullets.md` | แผน 6 Vertical Tracer-Bullet Tickets พร้อม TDD Acceptance Criteria |
-| `docs/adr/0001-node-sqlite-base-delta.md` | ADR-0001: Base Store + Worktree Delta Overlay และ TS Bounded BFS |
-| `docs/adr/0002-wasm-only-no-native-addons.md` | ADR-0002: WASM-Only Ingestion และห้ามฝังคอมไพเลอร์ลง repo |
-| `docs/adr/0003-pure-ts-policy-and-pragmatic-v01.md` | ADR-0003: Pure TS Policy, Compact MCP Output และ Scope Discipline |
-| `kolid.schema.json` | Strict JSON Schema สำหรับไฟล์ `kolid.json` |
-| `kolid.example.json` | ตัวอย่างไฟล์ตั้งค่า `kolid.json` สำหรับโปรเจกต์ TS + Rust + SQL + JSON |
+[MIT](LICENSE)

@@ -19,7 +19,8 @@
     "skills",
     "extensions",
     "kolid.schema.json",
-    "README.md"
+    "README.md",
+    "README.th.md"
   ],
   "omp": {
     "skills": [
