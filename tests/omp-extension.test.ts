@@ -10,6 +10,7 @@ import kolidExtension, { formatKolidStatus, parseStyleCheck, type StyleMode } fr
 
 const cli = fileURLToPath(new URL("../packages/cli/dist/bin.js", import.meta.url));
 const plainTheme = { fg: (_color: string, text: string) => text };
+const unbold = (text: string | undefined) => text?.replace(/\x1b\[(1|22)m/g, "");
 
 // Behavior is switched by marker files in the project, so each test drives the fake without rewriting it.
 const FAKE_KOLID = `#!${process.execPath}
@@ -117,7 +118,7 @@ function harness(cwd: string, { hasUI = true, kind = "main" } = {}) {
     Promise<{ content: { type: string; text: string }[] } | undefined>;
   return {
     ctx, emit, fire, edit, timeouts, intervals, statuses, notices,
-    status: () => statuses.at(-1),
+    status: () => unbold(statuses.at(-1)),
     command: (args: string) => commands.get("kolid-style")!.handler(args, ctx),
     calls: () => (existsSync(join(cwd, "calls")) ? readFileSync(join(cwd, "calls"), "utf8").trim().split("\n") : []),
   };
@@ -129,14 +130,14 @@ test("status row covers OFF, SYNCED, DRIFT, STYLE ERR, and IDLE", (t) => {
   const inSync = { coverage, worktreeSync: { state: "in-sync", dirtyCount: 0 } };
   const drift = { coverage, worktreeSync: { state: "drift-detected", dirtyCount: 3 } };
   const line = (report: unknown, errors = 0, mode: StyleMode = "strict") =>
-    formatKolidStatus({ report, errors, mode }, plainTheme);
+    unbold(formatKolidStatus({ report, errors, mode }, plainTheme));
 
-  assert.equal(line({ indexed: false }, 2), "○ ❖ kolid: OFF");
-  assert.equal(line(inSync), "● ❖ kolid: 98% · SYNCED · STRICT");
-  assert.equal(line(drift, 0, "warn"), "◐ ❖ kolid: 98% · Δ3 DRIFT · WARN");
-  assert.equal(line(drift, 4), "✕ ❖ kolid: 98% · STYLE 4 ERR");
-  assert.equal(line(inSync, 0, "off"), "● ❖ kolid: 98% · SYNCED · OFF");
-  for (const unknown of [undefined, null, "text", {}, { coverage }]) assert.equal(line(unknown), "○ ❖ kolid: IDLE");
+  assert.equal(line({ indexed: false }, 2), "○ kolid ──────── OFF");
+  assert.equal(line(inSync), "● kolid ──────── 98% · SYNCED · STRICT");
+  assert.equal(line(drift, 0, "warn"), "◐ kolid ──────── 98% · Δ3 DRIFT · WARN");
+  assert.equal(line(drift, 4), "✕ kolid ──────── 98% · STYLE 4 ERR");
+  assert.equal(line(inSync, 0, "off"), "● kolid ──────── 98% · SYNCED · OFF");
+  for (const unknown of [undefined, null, "text", {}, { coverage }]) assert.equal(line(unknown), "○ kolid ──────── IDLE");
 });
 
 test("KOLID_ACCENT falls back to gold and NO_COLOR degrades to plain ASCII", (t) => {
@@ -147,21 +148,35 @@ test("KOLID_ACCENT falls back to gold and NO_COLOR degrades to plain ASCII", (t)
   const busy = () => formatKolidStatus({ report, errors: 0, mode: "strict", frame: 0, checking: true }, truecolor);
 
   assert.match(busy(), /\x1b\[38;2;34;211;238m/);
+  const comet = formatKolidStatus({ report, errors: 0, mode: "off", frame: 0 }, truecolor);
+  assert.match(comet, /\x1b\[38;2;22;137;155m─/, "the comet tail is a darker accent");
   process.env["KOLID_ACCENT"] = "bogus";
   const gold = busy();
   delete process.env["KOLID_ACCENT"];
   assert.equal(gold, busy());
-  assert.match(gold, /\x1b\[38;2;234;179;8m/);
+  assert.match(gold, /\x1b\[38;2;255;206;86m/);
   process.env["KOLID_ACCENT"] = "mono";
-  assert.doesNotMatch(busy(), /\x1b/);
+  assert.doesNotMatch(busy(), /\x1b\[38;/);
 
   process.env["NO_COLOR"] = "1";
   const loud = { ...truecolor, fg: (_color: string, text: string) => `\x1b[31m${text}` };
   const idle = formatKolidStatus({ report, errors: 0, mode: "strict" }, loud);
-  assert.equal(idle, "! kolid: 100% - d1 DRIFT - STRICT");
-  const frames = [0, 1, 2, 3].map((frame) =>
+  assert.equal(idle, "! kolid -------- 100% - d1 DRIFT - STRICT");
+  const frames = [0, 3, 9, 12].map((frame) =>
     formatKolidStatus({ report, errors: 0, mode: "strict", frame, checking: true }, loud));
-  assert.deepEqual(frames, ["|", "/", "-", "\\"].map((orb) => `${orb} kolid - CHECKING STYLE... - STRICT`));
+  assert.deepEqual(frames, ["---==---", "------==", "==------", "---==---"].map((rail) => `+ kolid ${rail} CHECKING STYLE - STRICT`));
+});
+
+test("each busy state has its own animation", (t) => {
+  env(t, "NO_COLOR", undefined);
+  const report = { coverage: { supportedCoveragePct: 100, totalIndexedFiles: 7 } };
+  const busy = (view: { report?: unknown; errors?: number; checking?: boolean }) =>
+    unbold(formatKolidStatus({ report, errors: 0, mode: "strict", frame: 0, checking: true, ...view }, plainTheme));
+
+  assert.match(busy({ report: undefined })!, /^[\u2800-\u28ff]{5} kolid SCANNING GRAPH · STRICT$/);
+  assert.equal(busy({}), "❖ kolid · CHECKING STYLE   STRICT ");
+  assert.match(busy({ errors: 2 })!, /^[\u2800-\u28ff]{3} kolid  RECHECKING 2 ERR  · STRICT$/);
+  assert.match(busy({ checking: false })!, /^◈ kolid [━─]{8} SYNCING · 7f · STRICT$/);
 });
 
 test("style check output from the real CLI yields file, line, and rule", (t) => {
@@ -190,16 +205,16 @@ test("animation runs only while kolid is running and leaves no timers behind", a
   const [[tick, ms]] = [...h.intervals] as [[() => void, number]];
   assert.ok(ms >= 150, `interval ${ms} ms`);
   const first = h.status();
-  assert.match(first!, /^[\u2800-\u28ff]{3} kolid · CHECKING STYLE… · STRICT$/);
+  assert.match(first!, /^[\u2800-\u28ff]{5} kolid SCANNING GRAPH · STRICT$/);
   tick();
   assert.notEqual(h.status(), first);
   await run;
-  assert.equal(h.status(), "● ❖ kolid: 100% · SYNCED · STRICT");
+  assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · STRICT");
   assert.equal(h.intervals.size + h.timeouts.size, 0);
 
   h.command("off");
   const status = h.fire();
-  assert.match(h.status()!, /kolid · SYNCING… · 7f$/);
+  assert.match(h.status()!, /[━─]{8} SYNCING · 7f · OFF$/);
   await status;
 
   h.command("strict");
@@ -243,14 +258,14 @@ test("refreshes coalesce, never overlap, follow the repository, and survive a br
   await first;
   await h.fire();
   assert.deepEqual(h.calls(), ["status --coverage --json", "status --coverage --json"]);
-  assert.equal(h.status(), "● ❖ kolid: 100% · SYNCED · OFF");
+  assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · OFF");
 
   const other = fixture(t);
   writeFileSync(join(other, "noindex"), "");
   h.emit("session_switch", {}, { ...h.ctx, cwd: other });
   assert.equal(h.status(), undefined, "the previous repository's status is cleared");
   await h.fire();
-  assert.equal(h.status(), "○ ❖ kolid: OFF");
+  assert.equal(h.status(), "○ kolid ──────── OFF");
   h.emit("agent_end", {}, { ...h.ctx, cwd: other });
   const quiet = h.fire();
   assert.equal(h.intervals.size, 0, "no spinner outside a Kolid project");
@@ -259,11 +274,11 @@ test("refreshes coalesce, never overlap, follow the repository, and survive a br
   writeFileSync(join(cwd, "broken"), "");
   h.emit("session_start");
   await h.fire();
-  assert.equal(h.status(), "○ ❖ kolid: IDLE");
+  assert.equal(h.status(), "○ kolid ──────── IDLE");
   process.env["PATH"] = other;
   h.emit("session_start");
   await h.fire();
-  assert.equal(h.status(), "○ ❖ kolid: IDLE");
+  assert.equal(h.status(), "○ kolid ──────── IDLE");
 });
 
 test("a kolid run that exceeds the timeout shows IDLE", async (t) => {
@@ -273,7 +288,7 @@ test("a kolid run that exceeds the timeout shows IDLE", async (t) => {
   const h = harness(cwd);
   h.emit("session_start");
   await h.fire();
-  assert.equal(h.status(), "○ ❖ kolid: IDLE");
+  assert.equal(h.status(), "○ kolid ──────── IDLE");
   assert.equal(h.intervals.size + h.timeouts.size, 0);
 });
 
@@ -295,7 +310,7 @@ test("strict mode appends violations to the edit result at most twice per user t
   ]);
   assert.ok(await bounce());
   assert.equal(await bounce(), undefined);
-  assert.equal(h.status(), "✕ ❖ kolid: 100% · STYLE 1 ERR");
+  assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
   h.emit("before_agent_start", { systemPrompt: ["base"] });
 
   // Parallel edits share one run, so the findings are reported once.
@@ -313,18 +328,18 @@ test("a style check without a verdict shows IDLE, never SYNCED or an old error c
   const h = harness(cwd);
   h.emit("session_start");
   await h.fire();
-  assert.equal(h.status(), "✕ ❖ kolid: 100% · STYLE 1 ERR");
+  assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
 
   writeFileSync(join(cwd, "style-broken"), "");
   const result = h.edit();
   await h.fire();
   assert.equal(await result, undefined);
-  assert.equal(h.status(), "○ ❖ kolid: IDLE");
+  assert.equal(h.status(), "○ kolid ──────── IDLE");
 
   writeFileSync(join(cwd, "noindex"), "");
   h.emit("session_start");
   await h.fire();
-  assert.equal(h.status(), "○ ❖ kolid: OFF");
+  assert.equal(h.status(), "○ kolid ──────── OFF");
 });
 
 test("a failed edit neither runs the gate nor uses up a bounce", async (t) => {
@@ -403,12 +418,12 @@ test("/kolid-style switches between strict, warn, and off", async (t) => {
   await h.fire();
   assert.equal(await h.edit(), undefined, "warn does not touch the tool result");
   await h.fire();
-  assert.equal(h.status(), "✕ ❖ kolid: 100% · STYLE 1 ERR");
+  assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
   assert.equal(h.calls().filter((call) => call === "style check").length, 2);
 
   h.command("off");
   await h.fire();
-  assert.equal(h.status(), "● ❖ kolid: 100% · SYNCED · OFF", "off clears the last error count");
+  assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · OFF", "off clears the last error count");
   const before = h.calls().length;
   assert.equal(await h.edit(), undefined);
   await h.fire();

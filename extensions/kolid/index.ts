@@ -1,5 +1,5 @@
 /**
- * omp status line and code-style gate for Kolid: `● ❖ kolid: 100% · SYNCED · STRICT`.
+ * omp status line and code-style gate for Kolid: `● kolid ──────── 100% · SYNCED · STRICT`.
  * Loaded by omp without a build step, so it imports only `node:*` and types the omp API structurally.
  */
 import { execFile } from "node:child_process";
@@ -42,38 +42,72 @@ type StatusReport = {
 
 // [truecolor RGB, theme token used on 256-color terminals]
 const COLORS = {
-  gold: ["234;179;8", "warning"],
+  gold: ["255;206;86", "warning"],
   cyan: ["34;211;238", "accent"],
-  emerald: ["16;185;129", "success"],
+  emerald: ["64;232;168", "success"],
   violet: ["139;92;246", "accent"],
   crimson: ["220;38;38", "error"],
   amber: ["245;158;11", "warning"],
   mono: [undefined, "text"],
+  white: ["255;250;235", "text"],
+  muted: [undefined, "muted"],
   dim: [undefined, "dim"],
 } as const;
 const ACCENTS: readonly string[] = ["gold", "cyan", "emerald", "violet", "crimson", "mono"];
 
-// A ring on the 6×4 dot grid of three Braille cells; each frame lights a five-dot arc.
-const RING = [[1, 0], [2, 0], [3, 0], [4, 0], [5, 1], [5, 2], [4, 3], [3, 3], [2, 3], [1, 3], [0, 2], [0, 1]] as const;
+const RAIL_CELLS = 8;
+// The comet swings end to end and back once per this many frames.
+const SWING_FRAMES = 12;
+// Braille dot bits by [column][row]; one cell is a 2×4 dot grid.
 const DOT_BITS = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]] as const;
-const ORBS = RING.map((_, start) => {
-  const cells = [0x2800, 0x2800, 0x2800];
-  for (let i = 0; i < 5; i++) {
-    const [x, y] = RING[(start + i) % RING.length]!;
-    cells[x >> 1]! |= DOT_BITS[x & 1]![y]!;
+
+/** A two-dot-thick sine wave across five Braille cells. */
+function waveGlyphs(frame: number): string[] {
+  const cells = [0x2800, 0x2800, 0x2800, 0x2800, 0x2800];
+  for (let x = 0; x < cells.length * 2; x++) {
+    const y = Math.round(1.5 + Math.sin(x * 0.72 - frame * 0.94) * 1.45);
+    cells[x >> 1]! |= DOT_BITS[x & 1]![y]! | (DOT_BITS[x & 1]![y + 1] ?? 0);
   }
-  return String.fromCharCode(...cells);
-});
+  return cells.map((cell) => String.fromCharCode(cell));
+}
+
+/** Two arcs orbiting a blinking core on the 6×4 dot grid of three Braille cells. */
+function orbGlyphs(frame: number, core: boolean): string[] {
+  const cells = [0x2800, 0x2800, 0x2800];
+  const plot = (x: number, y: number): void => {
+    cells[x >> 1]! |= DOT_BITS[x & 1]![y]!;
+  };
+  for (let arc = 0; arc < 2; arc++) {
+    for (let dot = 0; dot < 5; dot++) {
+      const angle = (frame * Math.PI) / 6 + arc * Math.PI + dot * 0.28;
+      plot(Math.round(2.5 + 2.2 * Math.cos(angle)), Math.round(1.5 + 1.35 * Math.sin(angle)));
+    }
+  }
+  if (core) plot(3, 2);
+  return cells.map((cell) => String.fromCharCode(cell));
+}
 
 export function formatKolidStatus(view: StatusView, theme: Theme): string {
   const noColor = Boolean(process.env["NO_COLOR"]);
   const ascii = noColor || theme.getSymbolPreset?.() === "ascii";
-  const paint = (color: keyof typeof COLORS, text: string): string => {
+  const truecolor = !noColor && theme.getColorMode?.() === "truecolor";
+  const blend = (rgb: string, amount: number, toward: string): string => {
+    if (amount === 0) return rgb;
+    const to = toward.split(";").map(Number);
+    return rgb.split(";").map((part, i) => Math.round(Number(part) + (to[i]! - Number(part)) * amount)).join(";");
+  };
+  // `amount` moves a truecolor value toward another one; 256-color terminals keep the theme token.
+  const paint = (color: keyof typeof COLORS, text: string, amount = 0, toward = "255;255;255"): string => {
     if (noColor) return text;
     const [rgb, token] = COLORS[color];
-    return rgb !== undefined && theme.getColorMode?.() === "truecolor"
-      ? `\x1b[38;2;${rgb}m${text}\x1b[39m`
+    return rgb !== undefined && truecolor
+      ? `\x1b[38;2;${blend(rgb, amount, toward)}m${text}\x1b[39m`
       : theme.fg(token, text);
+  };
+  const badge = (color: keyof typeof COLORS, text: string): string => {
+    const rgb = COLORS[color][0];
+    const body = paint(color, ` ${text} `);
+    return rgb !== undefined && truecolor ? `\x1b[48;2;${blend(rgb, 0.82, "0;0;0")}m${body}\x1b[49m` : body;
   };
   const name = process.env["KOLID_ACCENT"] ?? "";
   const accent = (ACCENTS.includes(name) ? name : "gold") as keyof typeof COLORS;
@@ -82,41 +116,68 @@ export function formatKolidStatus(view: StatusView, theme: Theme): string {
     typeof view.report === "object" && view.report !== null ? view.report : {}
   ) as StatusReport;
   const mode = view.mode.toUpperCase();
+  const heavy = ascii ? "=" : "━";
+  const light = ascii ? "-" : "─";
+  const brand = noColor ? "kolid" : `\x1b[1m${theme.fg("text", "kolid")}\x1b[22m`;
+  const row = (icon: string, rail: string, color: keyof typeof COLORS, parts: string[], suffix?: string): string => {
+    const label = parts.map((part) => paint(color, part)).join(` ${paint("muted", sep)} `);
+    return `${paint(color, icon)} ${brand} ${rail} ${label}${suffix ? ` ${paint("muted", `${sep} ${suffix}`)}` : ""}`;
+  };
 
-  if (view.frame !== undefined) {
-    const orb = ascii ? "|/-\\"[view.frame % 4]! : ORBS[view.frame % ORBS.length]!;
+  // One animation per busy state. ASCII terminals get the comet for all of them: the rest need color or Braille.
+  const { frame } = view;
+  if (frame !== undefined) {
+    const spark = accent === "mono" ? "mono" : "white";
+    const suffix = paint("muted", `${sep} ${mode}`);
+    // Nothing known about this repository yet: wave.
+    if (!ascii && view.report === undefined) {
+      const wave = waveGlyphs(frame)
+        .map((glyph, i) => paint(accent === "mono" ? "mono" : "cyan", glyph, i / 4, COLORS[accent][0]))
+        .join("");
+      return `${wave} ${brand} ${paint(accent, "SCANNING GRAPH")} ${suffix}`;
+    }
+    // Checking again while the last check's errors stand: orbit and badge.
+    if (!ascii && view.checking && view.errors > 0) {
+      const core = frame % 6 < 3;
+      const orb = orbGlyphs(frame, core).map((glyph, i) => paint(i === 1 && core ? spark : accent, glyph)).join("");
+      return `${orb} ${brand} ${badge(accent, `RECHECKING ${view.errors} ERR`)} ${suffix}`;
+    }
+    // Style check: a highlight sweeping across the label.
+    if (!ascii && view.checking) {
+      const label = [..."❖ kolid · CHECKING STYLE"];
+      const beam = (frame * 3) % (label.length + 6);
+      const text = label.map((char, i) => {
+        const glow = Math.max(0, 1 - Math.abs(i - beam) / 4.2);
+        const lit = paint(!truecolor && glow > 0.5 ? spark : accent, char, glow);
+        return i < 7 ? `\x1b[1m${lit}\x1b[22m` : lit;
+      }).join("");
+      return `${text}  ${badge(accent === "mono" ? "mono" : "emerald", mode)}`;
+    }
+    // Index sync alone: comet.
+    const head = (Math.sin(((frame % SWING_FRAMES) * 2 * Math.PI) / SWING_FRAMES) * 0.5 + 0.5) * (RAIL_CELLS - 1);
+    const rail = Array.from({ length: RAIL_CELLS }, (_, cell) => {
+      const distance = Math.abs(cell - head);
+      if (distance < 0.55) return paint(spark, heavy);
+      if (distance < 1.5) return paint(accent, heavy);
+      if (distance < 2.6) return paint(accent, light, 0.35, "0;0;0");
+      return paint("dim", light);
+    }).join("");
     const files = coverage?.totalIndexedFiles;
-    const ellipsis = ascii ? "..." : "…";
-    const label = view.checking
-      ? `CHECKING STYLE${ellipsis} ${sep} ${mode}`
-      : `SYNCING${ellipsis}${files === undefined ? "" : ` ${sep} ${files}f`}`;
-    return `${paint(accent, orb)} kolid ${sep} ${label}`;
+    const parts = view.checking ? ["CHECKING STYLE"] : ["SYNCING", ...(files === undefined ? [] : [`${files}f`])];
+    return row(ascii ? "+" : "◈", rail, accent, parts, mode);
   }
 
   const pct = coverage?.supportedCoveragePct;
   const state = worktreeSync?.state;
-  let color: keyof typeof COLORS = "dim";
-  let dot = ascii ? "-" : "○";
-  let label = "IDLE";
-  if (indexed === false) label = "OFF";
-  else if (pct !== undefined && (state === "in-sync" || state === "drift-detected")) {
-    if (view.errors > 0) {
-      color = "crimson";
-      dot = ascii ? "!" : "✕";
-      label = `${pct}% ${sep} STYLE ${view.errors} ERR`;
-    } else if (state === "in-sync") {
-      color = "emerald";
-      dot = ascii ? "*" : "●";
-      label = `${pct}% ${sep} SYNCED ${sep} ${mode}`;
-    } else {
-      color = "amber";
-      dot = ascii ? "!" : "◐";
-      label = `${pct}% ${sep} ${ascii ? "d" : "Δ"}${worktreeSync?.dirtyCount} DRIFT ${sep} ${mode}`;
-    }
+  const rest = (icon: string, color: keyof typeof COLORS, parts: string[], suffix?: string): string =>
+    row(icon, paint(color, light.repeat(RAIL_CELLS)), color, parts, suffix);
+  if (indexed !== false && pct !== undefined && (state === "in-sync" || state === "drift-detected")) {
+    if (view.errors > 0) return rest(ascii ? "!" : "✕", "crimson", [`${pct}%`, `STYLE ${view.errors} ERR`]);
+    if (state === "in-sync") return rest(ascii ? "*" : "●", "emerald", [`${pct}%`, "SYNCED"], mode);
+    const drift = `${ascii ? "d" : "Δ"}${worktreeSync?.dirtyCount} DRIFT`;
+    return rest(ascii ? "!" : "◐", "amber", [`${pct}%`, drift], mode);
   }
-  const glyph = ascii ? "" : `${paint(accent, "❖")} `;
-  const prefix = noColor ? "kolid: " : theme.fg("muted", "kolid: ");
-  return `${paint(color, dot)} ${glyph}${prefix}${noColor ? label : theme.fg("text", label)}`;
+  return rest(ascii ? "-" : "○", "dim", [indexed === false ? "OFF" : "IDLE"]);
 }
 
 /** Reads `kolid style check` output, files named in `touched` first; `null` means the check did not run to a verdict. */
