@@ -80,6 +80,7 @@ function harness(cwd: string, { hasUI = true, kind = "main" } = {}) {
     cwd,
     hasUI,
     agent: { kind },
+    isIdle: () => false,
     ui: {
       theme: plainTheme,
       setStatus: (_key: string, text: string | undefined) => void statuses.push(text),
@@ -113,11 +114,29 @@ function harness(cwd: string, { hasUI = true, kind = "main" } = {}) {
     timeouts.clear();
     return Promise.resolve(timer!());
   };
+  /** Ticks the pulse until it stops itself. */
+  const tick = () => {
+    for (const fn of [...intervals.keys()]) fn();
+  };
+  const drain = () => {
+    let ticks = 0;
+    for (; intervals.size > 0; ticks++) {
+      assert.ok(ticks < 100, "the pulse settles");
+      tick();
+    }
+    return ticks;
+  };
+  /** Runs the queued kolid check, then lets the pulse finish. */
+  const settle = async () => {
+    await fire();
+    drain();
+  };
   const edit = (event: object = {}) =>
     emit("tool_result", { toolName: "edit", content: [{ type: "text", text: "edited" }], ...event }) as
     Promise<{ content: { type: string; text: string }[] } | undefined>;
   return {
-    ctx, emit, fire, edit, timeouts, intervals, statuses, notices,
+    ctx, emit, fire, tick, drain, settle, edit, timeouts, intervals, statuses, notices,
+    pulse: () => commands.get("kolid-pulse")!.handler("", ctx),
     status: () => unbold(statuses.at(-1)),
     command: (args: string) => commands.get("kolid-style")!.handler(args, ctx),
     calls: () => (existsSync(join(cwd, "calls")) ? readFileSync(join(cwd, "calls"), "utf8").trim().split("\n") : []),
@@ -170,12 +189,16 @@ test("KOLID_ACCENT falls back to gold and NO_COLOR degrades to plain ASCII", (t)
 test("each busy state has its own animation", (t) => {
   env(t, "NO_COLOR", undefined);
   const report = { coverage: { supportedCoveragePct: 100, totalIndexedFiles: 7 } };
-  const busy = (view: { report?: unknown; errors?: number; checking?: boolean }) =>
+  const busy = (view: { report?: unknown; errors?: number; checking?: boolean; arc?: boolean }) =>
     unbold(formatKolidStatus({ report, errors: 0, mode: "strict", frame: 0, checking: true, ...view }, plainTheme));
 
   assert.match(busy({ report: undefined })!, /^[\u2800-\u28ff]{5} kolid SCANNING GRAPH · STRICT$/);
   assert.equal(busy({}), "❖ kolid · CHECKING STYLE   STRICT ");
   assert.match(busy({ errors: 2 })!, /^[\u2800-\u28ff]{3} kolid  RECHECKING 2 ERR  · STRICT$/);
+  // A tool pulse is the Micro-Arc, whatever is known about the repository.
+  for (const view of [{}, { report: undefined }, { checking: false }]) {
+    assert.match(busy({ ...view, arc: true })!, /^[\u2800-\u28ff]{3} kolid  CHECKING…  · STRICT$/);
+  }
   assert.match(busy({ checking: false })!, /^◈ kolid [━─]{8} SYNCING · 7f · STRICT$/);
 });
 
@@ -194,39 +217,168 @@ test("style check output from the real CLI yields file, line, and rule", (t) => 
   assert.equal(parseStyleCheck(3, out.stdout, out.stderr), null);
 });
 
-test("animation runs only while kolid is running and leaves no timers behind", async (t) => {
+test("a fast check still animates, returns the tool result at once, and leaves no timers behind", async (t) => {
   fakeKolid(t);
-  const h = harness(styled(fixture(t)));
-
+  const cwd = styled(fixture(t));
+  writeFileSync(join(cwd, "violations"), "");
+  const h = harness(cwd);
+  h.ctx.ui.theme = { ...plainTheme, getColorMode: () => "truecolor" } as typeof plainTheme;
+  const plain = (text: string | undefined) => text?.replace(/\x1b\[[0-9;]*m/g, "");
   h.emit("session_start");
-  assert.equal(h.intervals.size, 0, "no spinner during the debounce window");
-  const run = h.fire();
+  await h.settle();
+
+  const first = h.statuses.length;
+  h.emit("tool_execution_start", { toolName: "Edit", toolCallId: "1" });
+  assert.equal(h.intervals.size, 1, "the pulse starts with the tool call");
+  assert.deepEqual([...h.intervals.values()], [110]);
+  const result = h.edit({ toolCallId: "1" });
+  await h.fire();
+  // No tick has run: the result cannot have waited for the animation.
+  assert.equal((await result)?.content.length, 2);
   assert.equal(h.intervals.size, 1);
-  const [[tick, ms]] = [...h.intervals] as [[() => void, number]];
-  assert.ok(ms >= 150, `interval ${ms} ms`);
-  const first = h.status();
-  assert.match(first!, /^[\u2800-\u28ff]{5} kolid SCANNING GRAPH · STRICT$/);
-  tick();
-  assert.notEqual(h.status(), first);
-  await run;
-  assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · STRICT");
+  h.emit("tool_execution_end", { toolName: "Edit", toolCallId: "1" });
+  h.drain();
+
+  const frames = h.statuses.slice(first);
+  const settled = frames.pop();
+  const lock = frames.pop();
+  assert.equal(plain(lock), "✦ kolid ━━━━━━━━ LOCK-IN · STRICT");
+  assert.ok(new Set(frames).size >= 4, `${new Set(frames).size} distinct frames`);
+  for (const frame of frames) assert.match(plain(frame)!, /^[\u2800-\u28ff]{3} kolid  RECHECKING 1 ERR  · STRICT$/);
+  assert.equal(plain(settled), "✕ kolid ──────── 100% · STYLE 1 ERR");
+  assert.equal(h.intervals.size + h.timeouts.size, 0);
+});
+
+test("the pulse starts with edit and command tools in any casing and spins until they end", async (t) => {
+  fakeKolid(t);
+  const h = harness(fixture(t));
+  h.emit("tool_execution_start", { toolName: "read", toolCallId: "r" });
+  assert.equal(h.intervals.size, 0);
+  for (const toolName of ["write", "edit", "MultiEdit", "apply_patch", "Bash"]) {
+    const each = harness(fixture(t));
+    each.emit("tool_execution_start", { toolName, toolCallId: toolName });
+    assert.equal(each.intervals.size, 1, toolName);
+    each.emit("session_shutdown");
+    assert.equal(each.intervals.size, 0);
+  }
+
+  h.emit("tool_execution_start", { toolName: "Bash", toolCallId: "b" });
+  const [tick] = [...h.intervals.keys()];
+  for (let i = 0; i < 30; i++) tick!();
+  assert.equal(h.intervals.size, 1, "a running command keeps the pulse alive");
+  assert.doesNotMatch(h.status()!, /LOCK-IN/);
+
+  // A context replaced mid-pulse takes over the next frame.
+  const later: (string | undefined)[] = [];
+  h.emit("before_agent_start", {}, { ...h.ctx, ui: { ...h.ctx.ui, setStatus: (_: string, text?: string) => void later.push(text) } });
+  const published = h.statuses.length;
+  tick!();
+  assert.equal(later.length, 1);
+  assert.equal(h.statuses.length, published);
+
+  h.emit("tool_execution_end", { toolName: "Bash", toolCallId: "b" });
+  await h.settle();
+  assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · OFF");
   assert.equal(h.intervals.size + h.timeouts.size, 0);
 
-  h.command("off");
-  const status = h.fire();
-  assert.match(h.status()!, /[━─]{8} SYNCING · 7f · OFF$/);
-  await status;
+  // A lost end event is cleared when the turn ends.
+  h.emit("tool_execution_start", { toolName: "bash", toolCallId: "lost" });
+  h.emit("agent_end");
+  await h.settle();
+  assert.equal(h.intervals.size, 0);
+});
 
-  h.command("strict");
+test("a result waits for the pulse, and a tool call turns it into the Micro-Arc without restarting it", async (t) => {
+  fakeKolid(t);
+  const cwd = styled(fixture(t));
+  const h = harness(cwd);
+  const edit = (toolCallId: string) => h.emit("tool_execution_start", { toolName: "edit", toolCallId });
+  const end = (toolCallId: string) => h.emit("tool_execution_end", { toolName: "edit", toolCallId });
+
+  h.emit("session_start");
+  await h.fire();
+  h.tick();
+  assert.match(h.status()!, /SCANNING GRAPH/, "the finished check is not shown before the pulse ends");
+  edit("1");
+  assert.match(h.status()!, /CHECKING…/);
+  end("1");
+  for (let i = 0; i < 20 && !h.status()!.includes("LOCK-IN"); i++) h.tick();
+  assert.match(h.status()!, /LOCK-IN/);
+  h.emit("agent_end");
+  h.tick();
+  assert.equal(h.intervals.size, 1, "a check queued after the lock-in keeps the pulse going");
+  await h.settle();
+
+  edit("2");
+  const result = h.edit();
+  h.tick();
+  h.tick();
+  h.tick();
+  await h.fire();
+  await result;
+  end("2");
+  assert.equal(h.drain(), 3, "the check does not restart the minimum");
+
+  writeFileSync(join(cwd, "noindex"), "");
+  h.emit("session_start");
+  await h.settle();
+  edit("3");
+  assert.equal(h.intervals.size, 0, "no animation outside a Kolid project");
+});
+
+test("a running command neither hides a finished check nor survives a lost end event", async (t) => {
+  fakeKolid(t);
+  const cwd = styled(fixture(t));
+  const h = harness(cwd);
+  h.emit("session_start");
+  await h.settle();
+
+  writeFileSync(join(cwd, "violations"), "");
+  h.emit("tool_execution_start", { toolName: "bash", toolCallId: "long" });
+  void h.edit();
+  await h.fire();
+  for (let i = 0; i < 5; i++) h.tick();
+  assert.match(h.status()!, /RECHECKING 1 ERR/, "the result shows while the command still runs");
+  assert.equal(h.intervals.size, 1);
+
+  // `/compact` aborts the command without delivering its end event.
+  h.ctx.isIdle = () => true;
+  h.tick();
+  await h.settle();
+  assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
+  assert.equal(h.intervals.size + h.timeouts.size, 0);
+});
+
+test("/kolid-pulse plays CHECKING, LOCK-IN, then the live state, and stops", async (t) => {
+  fakeKolid(t);
+  const h = harness(styled(fixture(t)));
+  h.emit("session_start");
+  await h.settle();
+
+  const first = h.statuses.length;
+  h.pulse();
+  h.drain();
+  const frames = h.statuses.slice(first).map(unbold);
+  assert.equal(frames.length, 12, "10 spinning frames, the lock-in, and the live state: about 1.2 s");
+  for (const frame of frames.slice(0, 10)) assert.match(frame!, /^[\u2800-\u28ff]{3} kolid  CHECKING…  · STRICT$/);
+  assert.equal(frames[10], "✦ kolid ━━━━━━━━ LOCK-IN · STRICT");
+  assert.equal(frames[11], "● kolid ──────── 100% · SYNCED · STRICT");
+  assert.equal(h.intervals.size + h.timeouts.size, 0);
+});
+
+test("shutdown releases a waiting tool result and publishes nothing afterwards", async (t) => {
+  fakeKolid(t);
+  const h = harness(styled(fixture(t)));
   const pending = h.edit();
   void h.fire();
   const published = h.statuses.length;
   h.emit("session_shutdown");
-  assert.equal(await pending, undefined, "a waiting tool result is released");
+  assert.equal(await pending, undefined);
+  h.pulse();
   assert.equal(h.intervals.size + h.timeouts.size, 0);
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-  assert.equal(h.statuses.length, published, "the aborted run publishes nothing");
+  assert.equal(h.statuses.length, published);
 });
 
 test("refreshes coalesce, never overlap, follow the repository, and survive a broken or missing CLI", async (t) => {
@@ -256,7 +408,7 @@ test("refreshes coalesce, never overlap, follow the repository, and survive a br
   h.emit("tool_execution_end", { toolName: "task" });
   assert.equal(h.timeouts.size, 0, "nothing is queued while a run is in flight");
   await first;
-  await h.fire();
+  await h.settle();
   assert.deepEqual(h.calls(), ["status --coverage --json", "status --coverage --json"]);
   assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · OFF");
 
@@ -264,20 +416,26 @@ test("refreshes coalesce, never overlap, follow the repository, and survive a br
   writeFileSync(join(other, "noindex"), "");
   h.emit("session_switch", {}, { ...h.ctx, cwd: other });
   assert.equal(h.status(), undefined, "the previous repository's status is cleared");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "○ kolid ──────── OFF");
   h.emit("agent_end", {}, { ...h.ctx, cwd: other });
   const quiet = h.fire();
   assert.equal(h.intervals.size, 0, "no spinner outside a Kolid project");
   await quiet;
 
+  // `/move` emits no event: the next hook notices the new directory and checks it.
+  h.emit("before_agent_start", {}, { ...h.ctx, cwd });
+  assert.equal(h.status(), undefined);
+  await h.settle();
+  assert.match(h.status()!, /SYNCED/);
+
   writeFileSync(join(cwd, "broken"), "");
   h.emit("session_start");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "○ kolid ──────── IDLE");
   process.env["PATH"] = other;
   h.emit("session_start");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "○ kolid ──────── IDLE");
 });
 
@@ -287,7 +445,7 @@ test("a kolid run that exceeds the timeout shows IDLE", async (t) => {
   writeFileSync(join(cwd, "hang"), "");
   const h = harness(cwd);
   h.emit("session_start");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "○ kolid ──────── IDLE");
   assert.equal(h.intervals.size + h.timeouts.size, 0);
 });
@@ -300,7 +458,7 @@ test("strict mode appends violations to the edit result at most twice per user t
 
   const bounce = async () => {
     const result = h.edit();
-    await h.fire();
+    await h.settle();
     return (await result)?.content;
   };
   h.emit("before_agent_start", { systemPrompt: ["base"] });
@@ -327,18 +485,18 @@ test("a style check without a verdict shows IDLE, never SYNCED or an old error c
   writeFileSync(join(cwd, "violations"), "");
   const h = harness(cwd);
   h.emit("session_start");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
 
   writeFileSync(join(cwd, "style-broken"), "");
   const result = h.edit();
-  await h.fire();
+  await h.settle();
   assert.equal(await result, undefined);
   assert.equal(h.status(), "○ kolid ──────── IDLE");
 
   writeFileSync(join(cwd, "noindex"), "");
   h.emit("session_start");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "○ kolid ──────── OFF");
 });
 
@@ -417,12 +575,12 @@ test("/kolid-style switches between strict, warn, and off", async (t) => {
   h.command("warn");
   await h.fire();
   assert.equal(await h.edit(), undefined, "warn does not touch the tool result");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "✕ kolid ──────── 100% · STYLE 1 ERR");
   assert.equal(h.calls().filter((call) => call === "style check").length, 2);
 
   h.command("off");
-  await h.fire();
+  await h.settle();
   assert.equal(h.status(), "● kolid ──────── 100% · SYNCED · OFF", "off clears the last error count");
   const before = h.calls().length;
   assert.equal(await h.edit(), undefined);

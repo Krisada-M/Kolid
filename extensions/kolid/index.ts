@@ -9,14 +9,19 @@ import { join } from "node:path";
 const STATUS_KEY = "kolid";
 const DEBOUNCE_MS = 400;
 const TIMEOUT_MS = 2000;
-const FRAME_MS = 160;
+const FRAME_MS = 110;
+// Ticks a pulse spins before it may lock in: with the lock-in frame, about 660 ms on screen.
+const PULSE_FRAMES = 5;
+// `/kolid-pulse` spins longer, about 1.2 s in total.
+const DEMO_FRAMES = 10;
 // The coverage report lists files, so it can outgrow the 1 MB default on large repositories.
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 const MAX_GUIDE_BYTES = 32 * 1024;
 const MAX_BOUNCES = 2;
 const MAX_LISTED = 20;
-const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, ast_edit: true };
-const COMMAND_TOOLS: Record<string, true> = { bash: true, eval: true, task: true };
+// Matched against lowercased tool names.
+const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "ast_edit"]);
+const COMMAND_TOOLS = new Set(["bash", "eval", "task"]);
 const MODES = ["strict", "warn", "off"] as const;
 
 export type StyleMode = (typeof MODES)[number];
@@ -32,6 +37,10 @@ export type StatusView = {
   /** Set only while kolid is running. */
   frame?: number | undefined;
   checking?: boolean;
+  /** The last frame of a pulse, after kolid has finished. */
+  locked?: boolean | undefined;
+  /** A tool call or `/kolid-pulse` drives this pulse: it shows the Micro-Arc. */
+  arc?: boolean | undefined;
 };
 
 type StatusReport = {
@@ -129,18 +138,20 @@ export function formatKolidStatus(view: StatusView, theme: Theme): string {
   if (frame !== undefined) {
     const spark = accent === "mono" ? "mono" : "white";
     const suffix = paint("muted", `${sep} ${mode}`);
+    if (view.locked) return row(ascii ? "*" : "✦", paint(spark, heavy.repeat(RAIL_CELLS)), accent, ["LOCK-IN"], mode);
     // Nothing known about this repository yet: wave.
-    if (!ascii && view.report === undefined) {
+    if (!ascii && !view.arc && view.report === undefined) {
       const wave = waveGlyphs(frame)
         .map((glyph, i) => paint(accent === "mono" ? "mono" : "cyan", glyph, i / 4, COLORS[accent][0]))
         .join("");
       return `${wave} ${brand} ${paint(accent, "SCANNING GRAPH")} ${suffix}`;
     }
-    // Checking again while the last check's errors stand: orbit and badge.
-    if (!ascii && view.checking && view.errors > 0) {
+    // Micro-Arc and badge: a tool pulse, or a re-check while the last check's errors stand.
+    if (!ascii && (view.arc || (view.checking && view.errors > 0))) {
       const core = frame % 6 < 3;
       const orb = orbGlyphs(frame, core).map((glyph, i) => paint(i === 1 && core ? spark : accent, glyph)).join("");
-      return `${orb} ${brand} ${badge(accent, `RECHECKING ${view.errors} ERR`)} ${suffix}`;
+      const label = view.errors > 0 ? `RECHECKING ${view.errors} ERR` : "CHECKING…";
+      return `${orb} ${brand} ${badge(accent, label)} ${suffix}`;
     }
     // Style check: a highlight sweeping across the label.
     if (!ascii && view.checking) {
@@ -213,6 +224,7 @@ type ExtensionContext = {
   cwd: string;
   hasUI: boolean;
   agent?: { kind: string };
+  isIdle(): boolean;
   ui: {
     theme: Theme;
     setStatus(key: string, text: string | undefined): void;
@@ -226,6 +238,7 @@ type ExtensionContext = {
 type Content = { type: string; text?: string };
 type ExtensionEvent = {
   toolName?: string;
+  toolCallId?: string;
   input?: { path?: unknown };
   isError?: boolean;
   content?: Content[];
@@ -247,10 +260,17 @@ type Exit = { code: number; stdout: string; stderr: string };
 
 export default function kolidExtension(pi: ExtensionAPI): void {
   let debounce: unknown;
-  let spinner: unknown;
+  let pulse:
+    | { timer: unknown; frame: number; until: number; mode: StyleMode; locked: boolean; arc: boolean }
+    | undefined;
+  /** A finished check, held back until the pulse on screen ends. */
+  let pendingIdleState: { report: unknown; errors: number } | undefined;
+  /** Edit and command calls that have started and not ended. */
+  const inFlight = new Set<string>();
   let next: Batch | undefined;
   let active: { batch: Batch; controller: AbortController } | undefined;
-  let latest: ExtensionContext | undefined;
+  // Refreshed by every hook, so timers never publish through a replaced context.
+  let lastCtx: ExtensionContext | undefined;
   let report: unknown;
   let errors = 0;
   let bounces = 0;
@@ -280,28 +300,93 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     }
   }
 
-  function publish(ctx: ExtensionContext, mode: StyleMode, frame?: number, checking = false): void {
-    if (!ctx.hasUI) return;
+  const newestReport = (): StatusReport | undefined =>
+    (pendingIdleState ? pendingIdleState.report : report) as StatusReport | undefined;
+
+  function publish(): void {
+    const ctx = lastCtx;
+    if (!ctx?.hasUI) return;
     try {
-      const view = { report, errors, mode, frame, checking };
+      const mode = pulse?.mode ?? modeOf(ctx);
+      const checking = pulse !== undefined && mode !== "off";
+      const view = { report, errors, mode, checking, frame: pulse?.frame, locked: pulse?.locked, arc: pulse?.arc };
       ctx.ui.setStatus(STATUS_KEY, formatKolidStatus(view, ctx.ui.theme));
     } catch {
       // The status line is cosmetic; a theme that is not ready must not surface.
     }
   }
 
-  function stopSpinner(ctx: ExtensionContext): void {
-    if (spinner !== undefined) ctx.clearTimer(spinner);
-    spinner = undefined;
+  function stopPulse(): void {
+    if (pulse !== undefined) lastCtx?.clearTimer(pulse.timer);
+    pulse = undefined;
   }
 
-  function cancel(ctx: ExtensionContext): void {
-    if (debounce !== undefined) ctx.clearTimer(debounce);
+  function applyPending(): void {
+    if (pendingIdleState) ({ report, errors } = pendingIdleState);
+    pendingIdleState = undefined;
+  }
+
+  function settle(): void {
+    stopPulse();
+    applyPending();
+    publish();
+  }
+
+  function tick(): void {
+    if (!pulse) return;
+    // `/compact` detaches omp's listeners before it aborts, so a tool's end event can be lost.
+    if (inFlight.size > 0 && lastCtx!.isIdle()) {
+      inFlight.clear();
+      void request(lastCtx!);
+    }
+    const busy = inFlight.size > 0 || debounce !== undefined || active !== undefined;
+    if (pulse.locked && !busy) return settle();
+    pulse.frame++;
+    pulse.locked = !busy && pulse.frame >= pulse.until;
+    // A long command must not hide a check that has already finished.
+    if (inFlight.size > 0 && pulse.frame >= pulse.until) applyPending();
+    publish();
+  }
+
+  /** Starts the animation, or keeps the running one going for at least `frames` more. Nothing awaits it. */
+  function startPulse(arc = false, frames = PULSE_FRAMES): void {
+    const ctx = lastCtx;
+    if (closed || !ctx?.hasUI) return;
+    const mode = modeOf(ctx);
+    if (pulse) {
+      pulse.mode = mode;
+      pulse.locked = false;
+      pulse.arc ||= arc;
+      pulse.until = Math.max(pulse.until, pulse.frame + frames);
+    } else {
+      pulse = { frame: 0, until: frames, locked: false, arc, mode, timer: ctx.setInterval(tick, FRAME_MS) };
+    }
+    publish();
+  }
+
+  function cancel(): void {
+    if (debounce !== undefined) lastCtx?.clearTimer(debounce);
     debounce = undefined;
-    stopSpinner(ctx);
+    stopPulse();
+    pendingIdleState = undefined;
+    inFlight.clear();
     active?.controller.abort();
     for (const waiter of [...(active?.batch.waiters ?? []), ...(next?.waiters ?? [])]) waiter(null);
     active = next = undefined;
+  }
+
+  function track(ctx: ExtensionContext): void {
+    // Another repository: its predecessor's status, shown or still in flight, must not stand in for it.
+    const moved = lastCtx !== undefined && lastCtx.cwd !== ctx.cwd;
+    if (moved) {
+      cancel();
+      report = undefined;
+      errors = 0;
+      if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+    }
+    lastCtx = ctx;
+    // `/move` changes the directory without an event of its own.
+    if (moved && ctx.hasUI) void request(ctx);
   }
 
   function kolid(args: string[], cwd: string, signal: AbortSignal): Promise<Exit | null> {
@@ -319,7 +404,7 @@ export default function kolidExtension(pi: ExtensionAPI): void {
   }
 
   async function run(): Promise<void> {
-    const ctx = latest!;
+    const ctx = lastCtx!;
     const batch = next!;
     next = undefined;
     const controller = new AbortController();
@@ -327,10 +412,10 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     const mode = modeOf(ctx);
     const checking = mode !== "off";
 
-    if (ctx.hasUI && (report as StatusReport | undefined)?.indexed !== false) {
-      let frame = 0;
-      publish(ctx, mode, frame, checking);
-      spinner = ctx.setInterval(() => publish(ctx, mode, ++frame, checking), FRAME_MS);
+    if (newestReport()?.indexed !== false) {
+      // A pulse started by the tool call keeps its own minimum; restarting it would only delay the result.
+      if (pulse) pulse.mode = mode;
+      else startPulse();
     }
     const [status, style] = await Promise.all([
       ctx.hasUI ? kolid(["status", "--coverage", "--json"], ctx.cwd, controller.signal) : null,
@@ -339,23 +424,22 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     ]);
     if (controller.signal.aborted) return;
     active = undefined;
-    stopSpinner(ctx);
 
-    report = undefined;
+    let fresh: unknown;
     if (status?.code === 0) {
       try {
-        report = JSON.parse(status.stdout);
+        fresh = JSON.parse(status.stdout);
       } catch {
         // Unparsable output reads as IDLE.
       }
     }
     const findings = style === null ? null : parseStyleCheck(style.code, style.stdout, style.stderr, batch.touched);
-    errors = findings?.count ?? 0;
     // A check without a verdict must read as IDLE, not as clean.
-    if (checking && findings === null && (report as StatusReport | undefined)?.indexed !== false) report = undefined;
-    publish(ctx, modeOf(ctx));
+    if (checking && findings === null && (fresh as StatusReport | undefined)?.indexed !== false) fresh = undefined;
+    pendingIdleState = { report: fresh, errors: findings?.count ?? 0 };
+    if (!pulse) settle();
     for (const waiter of batch.waiters) waiter(findings);
-    if (next) arm(latest!);
+    if (next) arm(lastCtx!);
   }
 
   function arm(ctx: ExtensionContext): void {
@@ -369,14 +453,7 @@ export default function kolidExtension(pi: ExtensionAPI): void {
   function request(ctx: ExtensionContext, touched = ""): Promise<StyleFindings | null> {
     // omp aborts running tools after session_shutdown, and their results still arrive here.
     if (closed) return Promise.resolve(null);
-    // Another repository: its predecessor's status, shown or still in flight, must not stand in for it.
-    if (latest !== undefined && latest.cwd !== ctx.cwd) {
-      cancel(ctx);
-      report = undefined;
-      errors = 0;
-      if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
-    }
-    latest = ctx;
+    track(ctx);
     const batch = (next ??= { touched: "", waiters: [] });
     batch.touched += touched;
     const done = new Promise<StyleFindings | null>((resolve) => batch.waiters.push(resolve));
@@ -385,22 +462,40 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     return done;
   }
 
+  const on: ExtensionAPI["on"] = (name, handler) =>
+    pi.on(name, (event, ctx) => {
+      track(ctx);
+      return handler(event, ctx);
+    });
+  const toolName = (event: ExtensionEvent): string => event.toolName?.toLowerCase() ?? "";
+
   // omp emits session_switch / session_branch instead of session_start on /new, /resume and /fork.
   // agent_end catches edits made by background jobs that finished after their tool call returned.
   for (const event of ["session_start", "session_switch", "session_branch", "agent_end"]) {
-    pi.on(event, (_event, ctx) => {
+    on(event, (_event, ctx) => {
+      // No tool outlives these; an end event lost to an abort must not leave the pulse spinning.
+      inFlight.clear();
       if (ctx.hasUI) void request(ctx);
     });
   }
-  pi.on("tool_execution_end", (event, ctx) => {
-    if (ctx.hasUI && COMMAND_TOOLS[event.toolName ?? ""]) void request(ctx);
+  on("tool_execution_start", (event, ctx) => {
+    const name = toolName(event);
+    if (closed || !ctx.hasUI || newestReport()?.indexed === false) return;
+    if (!EDIT_TOOLS.has(name) && !COMMAND_TOOLS.has(name)) return;
+    inFlight.add(event.toolCallId ?? name);
+    startPulse(true);
   });
-  pi.on("session_shutdown", (_event, ctx) => {
+  on("tool_execution_end", (event, ctx) => {
+    const name = toolName(event);
+    inFlight.delete(event.toolCallId ?? name);
+    if (ctx.hasUI && COMMAND_TOOLS.has(name)) void request(ctx);
+  });
+  on("session_shutdown", () => {
     closed = true;
-    cancel(ctx);
+    cancel();
   });
 
-  pi.on("before_agent_start", (event, ctx) => {
+  on("before_agent_start", (event, ctx) => {
     bounces = 0;
     if (modeOf(ctx) === "off" || !Array.isArray(event.systemPrompt)) return undefined;
     const text = readGuide(ctx);
@@ -409,8 +504,8 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     return event.systemPrompt.includes(entry) ? undefined : { systemPrompt: [...event.systemPrompt, entry] };
   });
 
-  pi.on("tool_result", async (event, ctx) => {
-    if (event.isError || !EDIT_TOOLS[event.toolName ?? ""]) return undefined;
+  on("tool_result", async (event, ctx) => {
+    if (event.isError || !EDIT_TOOLS.has(toolName(event))) return undefined;
     const mode = modeOf(ctx);
     const strict = mode === "strict";
     // Without a status line there is nothing for warn or off to update.
@@ -431,6 +526,14 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     return { content: [...(event.content ?? []), { type: "text", text }] };
   });
 
+  pi.registerCommand("kolid-pulse", {
+    description: "Play one Kolid status line animation, then show the live state",
+    handler: (_args, ctx) => {
+      track(ctx);
+      startPulse(true, DEMO_FRAMES);
+    },
+  });
+
   pi.registerCommand("kolid-style", {
     description: `Kolid style gate: ${MODES.join("|")}`,
     getArgumentCompletions: (prefix) => {
@@ -440,6 +543,7 @@ export default function kolidExtension(pi: ExtensionAPI): void {
     handler: (args, ctx) => {
       const value = args.trim().toLowerCase();
       const mode = MODES.find((candidate) => candidate === value);
+      track(ctx);
       if (mode) {
         overrides.set(ctx.cwd, mode);
         lastOverride = mode;
