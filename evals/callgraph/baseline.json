@@ -1,0 +1,22 @@
+{
+  "nest": {
+    "function": {
+      "rightCaller": 100,
+      "calls": 1644
+    },
+    "method": {
+      "rightCaller": 96.5,
+      "calls": 2834
+    }
+  },
+  "vue": {
+    "function": {
+      "rightCaller": 99.9,
+      "calls": 2798
+    },
+    "method": {
+      "rightCaller": 91.2,
+      "calls": 182
+    }
+  }
+}

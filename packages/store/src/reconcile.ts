@@ -3,6 +3,7 @@ import type { Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DomainExtractContext, ExtractedFileResult, RepoFiles } from "@kolid/kernel/graph-types";
+import { GRAPH_VERSION } from "./schema.js";
 import { commitFiles, listGitTreeBlobs, readGitBlobs } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
@@ -122,6 +123,83 @@ function upsertGraphMeta(db: SqliteDatabase, key: string, value: string): void {
   ).run(key, value);
 }
 
+/** A hub file can have thousands of importers; past this many, `kolid index` is the better tool. */
+const MAX_DEPENDENTS = 500;
+
+/**
+ * An unchanged file can link differently once a file it imports gains, loses or moves a symbol.
+ * Such files are parsed again into the overlay. They are listed in `graph_meta`, not `delta_files`,
+ * because nobody edited them.
+ */
+async function refreshDependents(
+  opts: ReconcileOptions,
+  root: string,
+  baseDb: SqliteDatabase,
+  deltaDb: SqliteDatabase,
+): Promise<void> {
+  const symbols = (db: SqliteDatabase, path: string): string =>
+    db
+      .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ? ORDER BY uri")
+      .all(path)
+      .map((r) => String(r["uri"]))
+      .join("\n");
+  const edited = deltaDb.prepare("SELECT relative_path FROM delta_files").all().map((r) => String(r["relative_path"]));
+  const reshaped = edited.filter((path) => symbols(baseDb, path) !== symbols(deltaDb, path));
+
+  const editedSet = new Set(edited);
+  const dependents = new Set<string>();
+  const importersOf = [baseDb, deltaDb].map((db) =>
+    db.prepare(
+      `SELECT DISTINCT f.relative_path AS path, e.kind AS kind FROM edges e JOIN files f ON f.id = e.file_id
+        WHERE e.target_uri = ? AND e.kind IN ('imports', 'imports_type', 'reexports')`,
+    ),
+  );
+  const seen = new Set(reshaped);
+  const queue = [...reshaped];
+  while (queue.length > 0 && dependents.size < MAX_DEPENDENTS) {
+    const target = `file://${queue.pop() as string}`;
+    for (const row of importersOf.flatMap((q) => q.all(target))) {
+      const path = String(row["path"]);
+      if (!editedSet.has(path)) dependents.add(path);
+      // A barrel passes the change on to whoever imports the barrel.
+      if (row["kind"] === "reexports" && !seen.has(path)) {
+        seen.add(path);
+        queue.push(path);
+      }
+    }
+  }
+
+  const parsed: Array<{ extracted: ExtractedFileResult; hash: string; size: number }> = [];
+  for (const path of [...dependents].slice(0, MAX_DEPENDENTS)) {
+    let buf: Buffer;
+    try {
+      buf = await readFile(resolve(root, path));
+    } catch {
+      continue;
+    }
+    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText: buf.toString("utf8"), sizeBytes: buf.length });
+    if (extracted !== undefined) parsed.push({ extracted, hash: hashContent(buf), size: buf.length });
+  }
+
+  const before = JSON.parse(readGraphMeta(deltaDb)["dependents"] ?? "[]") as string[];
+  if (before.length === 0 && parsed.length === 0) return;
+  runImmediateTransaction(deltaDb, () => {
+    for (const path of before) {
+      if (editedSet.has(path)) continue;
+      deleteFileArtifacts(deltaDb, path);
+      deltaDb.prepare("DELETE FROM tombstones WHERE relative_path = ?").run(path);
+    }
+    const nowMs = Date.now();
+    for (const { extracted, hash, size } of parsed) {
+      upsertExtractedFile(deltaDb, extracted, { contentHash: hash, mtimeMs: 0, sizeBytes: size, nowMs });
+      deltaDb
+        .prepare("INSERT OR REPLACE INTO tombstones(relative_path, reason, updated_at_ms) VALUES (?, 'modified', ?)")
+        .run(extracted.relativePath, nowMs);
+    }
+    upsertGraphMeta(deltaDb, "dependents", JSON.stringify(parsed.map((p) => p.extracted.relativePath)));
+  });
+}
+
 /**
  * 4-Case Incremental Reconcile for Multi-Branch & Worktree Delta Overlays:
  * 1. Deleted -> tombstone('deleted')
@@ -161,6 +239,16 @@ export async function reconcileWorktree(
       "-z",
     ]);
 
+    // An unchanged file is normally not parsed again, so rows from another extractor must go.
+    if (meta["graph_version"] !== GRAPH_VERSION && meta["base_sha"] !== undefined) {
+      runImmediateTransaction(deltaDb, () => {
+        for (const row of deltaDb.prepare("SELECT relative_path FROM files").all()) {
+          deleteFileArtifacts(deltaDb, String(row["relative_path"]));
+        }
+        deltaDb.exec("DELETE FROM tombstones; DELETE FROM delta_files;");
+      });
+    }
+
     const deltaRows = deltaDb
       .prepare(
         "SELECT relative_path, status, content_hash, mtime_ms, size_bytes FROM delta_files",
@@ -183,7 +271,7 @@ export async function reconcileWorktree(
       ...deltaMap.keys(),
     ]);
 
-    if (!baseSwitched && candidatePaths.size === 0 && meta["head_sha"] === headSha) {
+    if (!baseSwitched && meta["graph_version"] === GRAPH_VERSION && candidatePaths.size === 0 && meta["head_sha"] === headSha) {
       return {
         status: "fresh",
         baseSha,
@@ -432,11 +520,14 @@ export async function reconcileWorktree(
         );
       }
 
+      upsertGraphMeta(deltaDb, "graph_version", GRAPH_VERSION);
       upsertGraphMeta(deltaDb, "base_sha", baseSha);
       upsertGraphMeta(deltaDb, "base_build_id", baseBuildId);
       upsertGraphMeta(deltaDb, "head_sha", headSha);
       upsertGraphMeta(deltaDb, "last_reconcile_ms", String(nowMs));
     });
+
+    if (changed) await refreshDependents(opts, root, baseDb, deltaDb);
 
     return {
       status: "reconciled",
@@ -668,6 +759,7 @@ export async function buildBaseStore(options: {
       if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);
       upsertMeta.run("base_source", fromGit ? "git" : "worktree");
       upsertMeta.run("build_id", String(nowMs));
+      upsertMeta.run("graph_version", GRAPH_VERSION);
       for (const [key, value] of Object.entries(options.meta ?? {})) {
         upsertMeta.run(key, value);
       }

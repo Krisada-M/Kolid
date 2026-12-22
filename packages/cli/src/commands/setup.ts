@@ -5,11 +5,15 @@ import { fileURLToPath } from "node:url";
 import {
   assertNotSymlink,
   ConfigSafetyError,
+  hasMergeConflictMarkers,
+  KOLID_STOP_COMMAND,
+  mergeClaudeSettings,
   readSafeJsonObject,
   writeFileAtomic,
 } from "@kolid/harness";
 
-export type SetupTarget = "omp" | "agy";
+export type SetupTarget = "omp" | "agy" | "claude" | "codex" | "cursor";
+const TARGETS: readonly SetupTarget[] = ["claude", "codex", "cursor", "omp", "agy"];
 
 export interface RunSetupOptions {
   targets: readonly SetupTarget[];
@@ -55,6 +59,10 @@ export function getTargetPaths(
   homeDir: string,
   project: boolean,
 ): { skillsRoot: string; mcpConfigPath: string } {
+  const root = project ? cwd : homeDir;
+  if (target === "claude") return { skillsRoot: path.join(root, ".claude", "skills"), mcpConfigPath: path.join(cwd, ".mcp.json") };
+  if (target === "codex") return { skillsRoot: path.join(root, ".agents", "skills"), mcpConfigPath: path.join(root, ".codex", "config.toml") };
+  if (target === "cursor") return { skillsRoot: path.join(root, ".cursor", "skills"), mcpConfigPath: path.join(root, ".cursor", "mcp.json") };
   if (target === "omp") {
     return project
       ? {
@@ -80,11 +88,12 @@ export function getTargetPaths(
 export function buildMcpEntry(target: SetupTarget, httpPort?: number | undefined): Record<string, unknown> {
   if (httpPort !== undefined) {
     const url = `http://127.0.0.1:${httpPort}/mcp`;
-    return target === "omp"
+    if (target === "cursor") return { url };
+    return target === "omp" || target === "claude"
       ? { type: "http", url }
       : { serverUrl: url };
   }
-  return target === "omp"
+  return target === "omp" || target === "claude"
     ? { type: "stdio", command: "kolid", args: ["mcp"] }
     : { command: "kolid", args: ["mcp"] };
 }
@@ -109,6 +118,47 @@ function mergeMcpConfig(
   servers["kolid"] = buildMcpEntry(target, httpPort);
   result["mcpServers"] = servers;
   return result;
+}
+
+/** Appends the server table. An existing one is the user's, so it stays as it is. */
+function mergeCodexToml(file: string, httpPort?: number | undefined): string {
+  const stat = assertNotSymlink(file);
+  const current = stat === null ? "" : fs.readFileSync(file, "utf8");
+  if (hasMergeConflictMarkers(current)) throw new ConfigSafetyError(`Merge conflict markers detected in ${file}; aborting without changes.`);
+  if (/^\s*\[\s*mcp_servers\s*\.\s*("kolid"|'kolid'|kolid)\s*\]/m.test(current)) return current;
+  // Tables may only follow an inline or dotted definition of the same key if it does not exist yet.
+  if (/^\s*mcp_servers\s*(=|\.\s*kolid\b)/m.test(current)) {
+    throw new ConfigSafetyError(`${file} defines mcp_servers inline; add kolid there by hand: { command = "kolid", args = ["mcp"] }`);
+  }
+  const entry =
+    httpPort === undefined ? 'command = "kolid"\nargs = ["mcp"]\n' : `url = "http://127.0.0.1:${httpPort}/mcp"\n`;
+  const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+  return `${current}${gap}[mcp_servers.kolid]\n${entry}`;
+}
+
+/**
+ * The Stop hook for agents that keep hooks in their own file. Project scope only: a user-wide hook
+ * would run in repositories that never chose Kolid.
+ */
+function stopHookPlan(target: SetupTarget, cwd: string): { path: string; content: string } | undefined {
+  const file = path.join(cwd, target === "claude" ? ".claude/settings.json" : target === "codex" ? ".codex/hooks.json" : ".cursor/hooks.json");
+  if (target !== "claude" && target !== "codex" && target !== "cursor") return undefined;
+  const existing = readSafeJsonObject(file);
+  const data = existing.exists ? existing.data : {};
+  if (target === "claude") return { path: file, content: `${JSON.stringify(mergeClaudeSettings(data, cwd), null, 2)}\n` };
+
+  const event = target === "codex" ? "Stop" : "stop";
+  const command = target === "codex" ? KOLID_STOP_COMMAND : `${KOLID_STOP_COMMAND} --format cursor`;
+  const hooks = data["hooks"] ?? {};
+  if (!isPlainObject(hooks)) throw new ConfigSafetyError(`Expected "hooks" in ${file} to be a JSON object`);
+  const entries = hooks[event] ?? [];
+  if (!Array.isArray(entries)) throw new ConfigSafetyError(`Expected "hooks.${event}" in ${file} to be an array`);
+  if (JSON.stringify(entries).includes(KOLID_STOP_COMMAND)) return { path: file, content: `${JSON.stringify(data, null, 2)}\n` };
+  const entry = target === "codex" ? { hooks: [{ type: "command", command }] } : { command };
+  return {
+    path: file,
+    content: `${JSON.stringify({ ...(target === "cursor" ? { version: 1 } : {}), ...data, hooks: { ...hooks, [event]: [...entries, entry] } }, null, 2)}\n`,
+  };
 }
 
 function isBundledSkillLink(destDir: string, source: string): boolean {
@@ -186,21 +236,25 @@ export function parseSetupArgs(args: readonly string[]): {
   const targetArg = positional[0];
   if (targetArg === undefined || positional.length > 1) {
     return {
-      error: "Usage: kolid setup <omp|agy|all> [--project] [--http <port>] [--dry-run]",
+      error: "Usage: kolid setup <claude|codex|cursor|omp|agy|all> [--project] [--http <port>] [--dry-run]",
     };
   }
 
   let targets: SetupTarget[];
-  if (targetArg === "omp") {
-    targets = ["omp"];
-  } else if (targetArg === "agy") {
-    targets = ["agy"];
+  const single = TARGETS.find((t) => t === targetArg);
+  if (single !== undefined) {
+    targets = [single];
   } else if (targetArg === "all") {
+    // The two it has always meant; the others also change hooks, so they are named one by one.
     targets = ["omp", "agy"];
   } else {
     return {
-      error: `kolid setup: unknown target "${targetArg}". Expected: omp, agy, all`,
+      error: `kolid setup: unknown target "${targetArg}". Expected: ${TARGETS.join(", ")}, all`,
     };
+  }
+
+  if (targets.includes("claude") && !project) {
+    return { error: "kolid setup claude: use --project, or register it for your user with: claude mcp add --scope user kolid -- kolid mcp" };
   }
 
   return { options: { targets, project, httpPort, dryRun } };
@@ -231,23 +285,26 @@ export function runSetupCommand(
       skillsRoot: string;
       mcpConfigPath: string;
       nextContent: string;
+      hook: { path: string; content: string } | undefined;
     }> = [];
 
     for (const target of opts.targets) {
       const { skillsRoot, mcpConfigPath } = getTargetPaths(target, cwd, homeDir, project);
       validateSkillDestination(skillsRoot, sourceSkillsDir);
-      const existing = readSafeJsonObject(mcpConfigPath);
-      const merged = mergeMcpConfig(
-        existing.exists ? existing.data : {},
-        target,
-        mcpConfigPath,
-        opts.httpPort,
-      );
+      let nextContent: string;
+      if (target === "codex") {
+        nextContent = mergeCodexToml(mcpConfigPath, opts.httpPort);
+      } else {
+        const existing = readSafeJsonObject(mcpConfigPath);
+        const merged = mergeMcpConfig(existing.exists ? existing.data : {}, target, mcpConfigPath, opts.httpPort);
+        nextContent = `${JSON.stringify(merged, null, 2)}\n`;
+      }
       plans.push({
         target,
         skillsRoot,
         mcpConfigPath,
-        nextContent: `${JSON.stringify(merged, null, 2)}\n`,
+        nextContent,
+        hook: project ? stopHookPlan(target, cwd) : undefined,
       });
     }
 
@@ -260,16 +317,22 @@ export function runSetupCommand(
         process.stdout.write(
           `[dry-run] kolid setup ${plan.target} (${scope}, ${mode}):\n` +
             `  skills -> ${plan.skillsRoot} (${KOLID_SKILLS.length} skills)\n` +
-            `  mcp    -> ${plan.mcpConfigPath}\n`,
+            `  mcp    -> ${plan.mcpConfigPath}\n` +
+            (plan.hook === undefined ? "" : `  hook   -> ${plan.hook.path}\n`),
         );
         continue;
       }
 
       const count = installSkills(sourceSkillsDir, plan.skillsRoot);
       writeFileAtomic(plan.mcpConfigPath, plan.nextContent);
+      if (plan.hook !== undefined) writeFileAtomic(plan.hook.path, plan.hook.content);
       process.stdout.write(
         `kolid setup ${plan.target}: installed ${count} skills -> ${plan.skillsRoot}, registered MCP (${mode}) -> ${plan.mcpConfigPath}\n`,
       );
+      if (plan.hook !== undefined) process.stdout.write(`  Stop hook -> ${plan.hook.path}${plan.target === "codex" ? " (open /hooks in Codex to trust it)" : ""}\n`);
+      else if (["claude", "codex", "cursor"].includes(plan.target)) {
+        process.stdout.write("  Stop hook not installed: run this again with --project in each repository that should use the gate.\n");
+      }
     }
 
     return 0;

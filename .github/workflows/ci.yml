@@ -29,3 +29,19 @@ jobs:
       - name: Build and verify
         run: pnpm run build && pnpm typecheck && pnpm test && pnpm test:invariants && pnpm build:npm
       - run: npm pack --dry-run
+
+  callgraph:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Compare the call graph with the TypeScript compiler
+        run: node --max-old-space-size=6000 evals/callgraph/run.mjs

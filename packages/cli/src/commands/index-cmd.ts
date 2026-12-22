@@ -46,8 +46,8 @@ async function createDomainRegistry(
 
   register({
     id: "ts",
-    extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"],
-    canHandle: (p) => /\.(ts|tsx|mts|cts|js|jsx)$/.test(p),
+    extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+    canHandle: (p) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(p),
     load: async () => {
       const { TsDomainProvider } = await import("@kolid/pack-ts");
       return new TsDomainProvider();

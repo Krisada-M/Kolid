@@ -68,8 +68,8 @@ test("style init refuses malformed, conflicted, and symlinked config before writ
 });
 
 test("style config accepts valid bounds and rejects invalid nested values", () => {
-  assert.equal(validateKolidConfig({ version: 1, domains: {}, style: { constraints: { maxFileLines: 20 } } }).valid, true);
-  for (const style of [null, { naming: { files: "PascalCase" } }, { exports: { allowDefaultExportGlobs: [1] } },
+  assert.equal(validateKolidConfig({ version: 1, domains: {}, style: { constraints: { maxFileLines: 20, maxParams: 4 }, naming: { files: "PascalCase" } } }).valid, true);
+  for (const style of [null, { naming: { files: "SCREAMING" } }, { naming: { overrides: [{ glob: "a" }] } }, { constraints: { maxParams: 0 } }, { exports: { allowDefaultExportGlobs: [1] } },
     { constraints: { maxFileLines: 19 } }, { cleanCode: { maxParams: 4 } }]) {
     assert.equal(validateKolidConfig({ version: 1, domains: {}, style }).valid, false, JSON.stringify(style));
   }

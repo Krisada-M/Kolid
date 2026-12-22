@@ -8,13 +8,15 @@ export interface TsPathAliases {
   paths: Record<string, string[]>;
 }
 
-const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
+const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js"];
 const aliasCache = new Map<RepoFiles, TsPathAliases | null>();
 
-function stripJsonComments(raw: string): string {
+// Strips comments and trailing commas but leaves strings alone: "packages/*/src" holds no comment.
+function toStrictJson(raw: string): string {
+  const string = String.raw`"(?:\\.|[^"\\])*"`;
   return raw
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|\s)\/\/.*$/gm, "");
+    .replace(new RegExp(String.raw`${string}|//[^\n]*|/\*[\s\S]*?\*/`, "g"), (m) => (m.startsWith('"') ? m : ""))
+    .replace(new RegExp(String.raw`${string}|,(?=\s*[}\]])`, "g"), (m) => (m === "," ? "" : m));
 }
 
 function readTsconfigPathsRecursive(
@@ -30,8 +32,8 @@ function readTsconfigPathsRecursive(
   try {
     const raw = files.read(repoPath(repoRoot, absConfig));
     if (raw === undefined) return undefined;
-    const parsed = JSON.parse(stripJsonComments(raw)) as {
-      extends?: string;
+    const parsed = JSON.parse(toStrictJson(raw)) as {
+      extends?: string | string[];
       compilerOptions?: {
         baseUrl?: string;
         paths?: Record<string, string[]>;
@@ -47,14 +49,17 @@ function readTsconfigPathsRecursive(
       };
     }
 
-    if (typeof parsed.extends === "string" && parsed.extends.startsWith(".")) {
-      const parentPath = resolve(configDir, parsed.extends);
-      return readTsconfigPathsRecursive(
+    // Later entries win, and a package name such as "@tsconfig/node22" never holds repo paths.
+    for (const parent of [parsed.extends ?? []].flat().reverse()) {
+      if (!parent.startsWith(".")) continue;
+      const parentPath = resolve(configDir, parent);
+      const inherited = readTsconfigPathsRecursive(
         repoRoot,
         parentPath.endsWith(".json") ? parentPath : `${parentPath}.json`,
         files,
         visited,
       );
+      if (inherited !== undefined) return inherited;
     }
   } catch {
     return undefined;
@@ -76,8 +81,31 @@ export function loadTsPathAliases(repoRoot: string, files = diskFiles(repoRoot))
   return aliases;
 }
 
+let nearestCache = new WeakMap<RepoFiles, Map<string, TsPathAliases | undefined>>();
+
+/** Aliases of the closest `tsconfig.json` that declares or inherits `paths`, else the root's. */
+export function tsPathAliasesFor(
+  repoRoot: string,
+  fromRelativePath: string,
+  files = diskFiles(repoRoot),
+): TsPathAliases | undefined {
+  let byDir = nearestCache.get(files);
+  if (byDir === undefined) nearestCache.set(files, (byDir = new Map()));
+  const dir = dirname(fromRelativePath);
+  if (dir === "." || dir === "") return loadTsPathAliases(repoRoot, files);
+  if (!byDir.has(dir)) {
+    const config = `${dir}/tsconfig.json`;
+    const own = files.isFile(config)
+      ? readTsconfigPathsRecursive(resolve(repoRoot), join(resolve(repoRoot), config), files)
+      : undefined;
+    byDir.set(dir, own ?? tsPathAliasesFor(repoRoot, dir, files));
+  }
+  return byDir.get(dir);
+}
+
 export function clearTsAliasCache(): void {
   aliasCache.clear();
+  nearestCache = new WeakMap();
 }
 
 function resolveCandidateFile(repoRoot: string, absBase: string, files: RepoFiles): string | undefined {
@@ -112,7 +140,10 @@ export function resolveTsImportPath(
   }
 
   if (aliases !== undefined) {
-    for (const [pattern, targets] of Object.entries(aliases.paths)) {
+    // Like tsc: an exact pattern first, then the longest prefix.
+    const rank = (p: string): number => (p.includes("*") ? p.indexOf("*") : Number.POSITIVE_INFINITY);
+    const patterns = Object.entries(aliases.paths).sort(([a], [b]) => (rank(a) === rank(b) ? 0 : rank(b) - rank(a)));
+    for (const [pattern, targets] of patterns) {
       const starIdx = pattern.indexOf("*");
       if (starIdx === -1) {
         if (specifier === pattern && targets[0] !== undefined) {

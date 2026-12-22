@@ -65,9 +65,12 @@ export function listGitTreeBlobs(repoRoot: string, sha: string): GitTreeBlob[] |
   return out;
 }
 
+const READ_AHEAD_FILES = 256;
+const READ_AHEAD_BYTES = 8 * 1024 * 1024;
+
 /**
- * The committed tree as `RepoFiles`. Extraction reads few files besides the one it parses
- * (configs, manifests, barrel targets), so blobs are fetched one by one and cached.
+ * The committed tree as `RepoFiles`. Following imports reads many files, and one Git process
+ * per file dominates indexing, so a miss also fetches the next files with the same extension.
  */
 export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): RepoFiles {
   const oids = new Map(blobs.map((blob) => [blob.path, blob.oid]));
@@ -83,6 +86,33 @@ export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): Re
     }
   }
   const contents = new Map<string, string | undefined>();
+  const indexByPath = new Map(blobs.map((blob, i) => [blob.path, i]));
+  const extension = (path: string): string => /\.[^./]+$/.exec(path)?.[0] ?? path;
+
+  const fetchFrom = (path: string, oid: string): void => {
+    const wanted = [oid];
+    let bytes = 0;
+    for (let i = indexByPath.get(path)! + 1; i < blobs.length && wanted.length < READ_AHEAD_FILES; i++) {
+      const next = blobs[i]!;
+      if (extension(next.path) !== extension(path) || contents.has(next.oid)) continue;
+      bytes += next.sizeBytes;
+      if (bytes > READ_AHEAD_BYTES) break;
+      wanted.push(next.oid);
+    }
+    try {
+      const out = execFileSync("git", ["cat-file", "--batch"], {
+        cwd: repoRoot,
+        input: `${wanted.join("\n")}\n`,
+        stdio: ["pipe", "pipe", "ignore"],
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      for (const [id, blob] of parseBatchOutput(out)) contents.set(id, blob.toString("utf8"));
+    } catch {
+      // Fall through: the requested blob is recorded as unreadable.
+    }
+    if (!contents.has(oid)) contents.set(oid, undefined);
+  };
+
   return {
     isFile: (path) => oids.has(path),
     isDirectory: (path) => directories.has(path),
@@ -90,10 +120,26 @@ export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): Re
     read(path) {
       const oid = oids.get(path);
       if (oid === undefined) return undefined;
-      if (!contents.has(oid)) contents.set(oid, gitOutput(repoRoot, ["cat-file", "blob", oid]));
+      if (!contents.has(oid)) fetchFrom(path, oid);
       return contents.get(oid);
     },
   };
+}
+
+function parseBatchOutput(buf: Buffer): Map<string, Buffer> {
+  const blobs = new Map<string, Buffer>();
+  let pos = 0;
+  while (pos < buf.length) {
+    const eol = buf.indexOf(0x0a, pos);
+    if (eol < 0) break;
+    const [oid, type, size] = buf.toString("utf8", pos, eol).split(" ");
+    pos = eol + 1;
+    if (oid === undefined || type === "missing" || size === undefined) continue;
+    const len = Number(size);
+    blobs.set(oid, buf.subarray(pos, pos + len));
+    pos += len + 1;
+  }
+  return blobs;
 }
 
 /** Read blob contents from the Git object store in one `git cat-file --batch` round trip. */
@@ -111,20 +157,7 @@ export function readGitBlobs(repoRoot: string, oids: readonly string[]): Promise
         reject(new Error(`git cat-file --batch exited with code ${String(code)}`));
         return;
       }
-      const buf = Buffer.concat(chunks);
-      const blobs = new Map<string, Buffer>();
-      let pos = 0;
-      while (pos < buf.length) {
-        const eol = buf.indexOf(0x0a, pos);
-        if (eol < 0) break;
-        const [oid, type, size] = buf.toString("utf8", pos, eol).split(" ");
-        pos = eol + 1;
-        if (oid === undefined || type === "missing" || size === undefined) continue;
-        const len = Number(size);
-        blobs.set(oid, buf.subarray(pos, pos + len));
-        pos += len + 1;
-      }
-      resolve(blobs);
+      resolve(parseBatchOutput(Buffer.concat(chunks)));
     });
     child.stdin.end(oids.length > 0 ? `${oids.join("\n")}\n` : "");
   });

@@ -6,15 +6,28 @@ import type {
   DomainProvider,
   ExtractedFileResult,
 } from "@kolid/kernel/graph-types";
+import { looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
 
-function extractSqlTableRefs(sqlText: string): string[] {
-  const tables = new Set<string>();
-  const re = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:[a-zA-Z_][\w]*\.)?["`]?([a-zA-Z_][\w]*)["`]?/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(sqlText)) !== null) {
-    if (m[1] !== undefined) tables.add(m[1].toLowerCase());
+interface Literal {
+  value: string;
+  line: number;
+}
+
+/** String literals outside comments, raw strings included. */
+function stringLiterals(source: string): Literal[] {
+  const out: Literal[] = [];
+  const scanner = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\bb?r(#*)"([\s\S]*?)"\1|"((?:\\[\s\S]|[^"\\])*)"|'(?:\\.[^']*|[^'\\])'/g;
+  let line = 1;
+  let end = 0;
+  for (const m of source.matchAll(scanner)) {
+    line += source.slice(end, m.index).split("\n").length - 1;
+    // `\` at a line end continues the literal; the newline stays so later lines keep their numbers.
+    const value = m[2] ?? m[3]?.replace(/\\(\n)/g, "$1").replace(/\\(["\\])/g, "$1").replace(/\\[nrt]/g, " ");
+    if (value !== undefined) out.push({ value, line });
+    line += m[0].split("\n").length - 1;
+    end = m.index + m[0].length;
   }
-  return [...tables];
+  return out;
 }
 
 export class RustDomainProvider implements DomainProvider {
@@ -59,10 +72,10 @@ export class RustDomainProvider implements DomainProvider {
     const structRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([a-zA-Z_][\w]*)/;
     const traitRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([a-zA-Z_][\w]*)/;
     const implForRe = /^\s*impl(?:<[^>]+>)?\s+([a-zA-Z_][\w:]*)\s+for\s+([a-zA-Z_][\w]*)/;
-    const sqlxRe = /sqlx::query!?\s*\(\s*r?#*"([^"]+)"/;
     const envVarRe = /env::var\s*\(\s*"([^"]+)"\s*\)/;
 
     let currentFnUri = `file://${ctx.relativePath}`;
+    const owners: string[] = [];
 
     for (let i = 0; i < lines.length; i++) {
       const lineText = lines[i] ?? "";
@@ -105,6 +118,7 @@ export class RustDomainProvider implements DomainProvider {
         });
       }
 
+      owners[lineNo] = currentFnUri;
       const implMatch = implForRe.exec(lineText);
       if (implMatch?.[1] !== undefined && implMatch[2] !== undefined) {
         edges.push({
@@ -115,20 +129,6 @@ export class RustDomainProvider implements DomainProvider {
           provenance: "ast_syntax",
           confidence: 0.9,
         });
-      }
-
-      const sqlMatch = sqlxRe.exec(lineText);
-      if (sqlMatch?.[1] !== undefined) {
-        for (const table of extractSqlTableRefs(sqlMatch[1])) {
-          edges.push({
-            sourceUri: currentFnUri,
-            targetUri: `sql://table/${table}`,
-            kind: "reads_table",
-            line: lineNo,
-            provenance: "cross_boundary_exact",
-            confidence: 0.95,
-          });
-        }
       }
 
       const envMatch = envVarRe.exec(lineText);
@@ -142,6 +142,10 @@ export class RustDomainProvider implements DomainProvider {
           confidence: 0.95,
         });
       }
+    }
+
+    for (const { value, line } of stringLiterals(lines.join("\n"))) {
+      if (looksLikeSql(value, false)) edges.push(...queryEdges(value, { sourceUri: owners[line] ?? currentFnUri, line, confidence: 0.95 }));
     }
 
     return {

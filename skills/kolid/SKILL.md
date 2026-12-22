@@ -6,9 +6,9 @@ description: Core Kolid MCP & Control Plane guide (TS, Rust, SQL, JSON). Use to 
 # Kolid Control Plane Skill
 
 ## 5 Read-Only MCP Tools
-- `kolid_explore` (`query` or `filePath`) — Scope-balanced symbol search or File API Skeleton.
+- `kolid_explore` (`query` or `filePath`) — Name symbols to get source, callers, callees and the call path between them in one call. Other words search; `filePath` returns an outline.
 - `kolid_impact` (`target`, `maxDepth`) — Reverse blast radius with `provenance`/`confidence` and honest `risk: "UNKNOWN"`.
-- `kolid_diff` () — Working-tree delta impact vs. Base Store.
+- `kolid_diff` () — Working-tree delta impact vs. Base Store, and removed tables or columns that code still uses.
 - `kolid_check` () — Architectural cycle detection & SARIF ratchet gate.
 - `kolid_status` () — Base vs. Delta counts, tombstones, and failed parses.
 
@@ -18,6 +18,9 @@ description: Core Kolid MCP & Control Plane guide (TS, Rust, SQL, JSON). Use to 
 3. `kolid-review` (Osmani) — 5-Axis Review + Anti-Rationalization Gate
 4. `kolid-qa` (gstack) — Real Runtime E2E -> Regression Test + `.kolid/learnings/` Scar
 
+## Before You Say It Is Done
+Run `kolid verify` after the last edit. The Stop hook blocks without a passing run of the affected tests when `proof` is set in `kolid.json`.
+
 ## Hard Rules
 - Never bypass `PreToolUse` or `Stop` hook blocks.
-- Never edit `.kolid/baseline.sarif` to silence a failing check.
+- Never edit `.kolid/baseline.sarif`, or `proof.command` in `kolid.json`, to silence a failing check.

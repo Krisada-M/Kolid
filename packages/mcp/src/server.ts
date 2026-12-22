@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   computeReverseImpact,
+  describeSymbols,
   detectCycles,
+  findBrokenContracts,
   exploreSymbols,
   formatFileSkeleton,
 } from "@kolid/analyze";
@@ -29,7 +32,7 @@ export const KOLID_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "kolid_explore",
     description:
-      "Search symbols with monorepo scope-balanced ranking or return a compact File API Skeleton.",
+      "Answer a question about code in one call. Name symbols in `query` to get their source, callers, callees and the call path between them; other words search by name. `filePath` returns a compact outline of a file.",
     readOnlyHint: true,
   },
   {
@@ -136,8 +139,22 @@ export function invokeKolidMcpTool(
           (r) =>
             `[${r.scope}${r.isTest ? "/test" : ""}] ${r.node.kind} ${r.node.name} (${r.node.filePath}:${r.node.startLine}) <${r.node.symbolUri}> [${r.node.provenance}:${r.node.confidence.toFixed(2)}]`,
         );
+        const maxChars = typeof args["maxChars"] === "number" ? Math.min(Math.max(args["maxChars"], 1000), 60_000) : 16_000;
+        const detail = describeSymbols(view, query, {
+          maxChars,
+          read: (path) => {
+            try {
+              return readFileSync(resolve(ctx.worktreeRoot, assertSafeRelativePath(ctx.worktreeRoot, path)), "utf8");
+            } catch {
+              return undefined;
+            }
+          },
+        });
         return {
-          text: lines.length > 0 ? lines.join("\n") + "\n" : `No symbols matched "${query}".\n`,
+          text:
+            lines.length === 0 && detail === ""
+              ? `No symbols matched "${query}".\n`
+              : [lines.join("\n"), detail.trimEnd()].filter((part) => part !== "").join("\n\n") + "\n",
           structuredContent: { mode: "search", query, count: results.length, results },
         };
       }
@@ -176,11 +193,17 @@ export function invokeKolidMcpTool(
             });
           }
         }
+        const broken = findBrokenContracts(view);
         const truncated = changedFiles.length > 20;
         const text = [
           `Changed files in delta overlay: ${changedFiles.length} (truncated=${String(truncated)})`,
           ...changes.slice(0, 20).map((c) => `  ${c.status.padEnd(8)} ${c.filePath}`),
           ...impactedTargets.map((t) => `  - ${t.filePath}: risk=${t.risk}, upstream=${t.hopCount}`),
+          ...(broken.length > 0 ? [`Broken contracts: ${broken.length}`] : []),
+          ...broken.slice(0, 50).map(
+            (b) =>
+              `  ${b.certain ? "BROKEN" : "UNKNOWN"} ${b.user.filePath}:${b.user.line} ${b.user.sourceUri} uses ${b.contractUri}, removed at ${b.removedAt.filePath}:${b.removedAt.line}`,
+          ),
         ].join("\n") + "\n";
 
         return {
@@ -189,6 +212,7 @@ export function invokeKolidMcpTool(
             changedFiles,
             changes: changes.map(({ filePath, status }) => ({ filePath, status })),
             impactedTargets,
+            brokenContracts: broken,
             truncated,
             partial: truncated,
           },
@@ -217,6 +241,7 @@ export function invokeKolidMcpTool(
           `Delta files: ${status.deltaFileCount}`,
           `Tombstones: ${status.tombstoneCount}`,
           `Failed parses: ${status.failedFiles.length}`,
+          ...(status.outdated ? ["Outdated: indexed by another Kolid version. Run 'kolid index'."] : []),
           ...status.failedFiles.map((f) => `  - FAILED ${f.filePath}: ${f.error ?? "unknown error"}`),
         ];
         if (args["coverage"] !== true) {

@@ -11,7 +11,7 @@ export interface WorkspacePackageEntry {
 
 const workspaceCache = new Map<RepoFiles, Map<string, WorkspacePackageEntry>>();
 
-const SOURCE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
+const SOURCE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js"];
 
 function extractExportTarget(value: unknown): string | undefined {
   if (typeof value === "string") {
@@ -223,5 +223,7 @@ export function resolveWorkspaceSpecifier(
     }
   }
 
-  return undefined;
+  // An unbuilt entry such as `dist/shared.esm.js` names no source file; the package's index does.
+  const index = subpath === "." ? ["src/index.ts", "src/index.tsx", "index.ts"] : [];
+  return index.map((f) => repoPath(repoRoot, join(entry.dirAbs, f))).find((path) => files.isFile(path));
 }

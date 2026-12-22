@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Provenance } from "@kolid/kernel/graph-types";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
+import { GRAPH_VERSION } from "./schema.js";
 import { openReadOnlyDb, readStoreMeta, type SqliteDatabase } from "./sqlite-compat.js";
 
 export interface StoredNodeRow {
@@ -82,7 +83,23 @@ export interface StoreStatusSummary {
   baseFileCount: number;
   deltaFileCount: number;
   tombstoneCount: number;
+  /** The base was indexed by another Kolid version, so its graph may lack or misplace symbols. */
+  outdated: boolean;
   failedFiles: Array<{ filePath: string; error: string | null }>;
+}
+
+function toNodeRow(r: Record<string, unknown>): StoredNodeRow {
+  return {
+    symbolUri: String(r["symbol_uri"]),
+    name: String(r["name"]),
+    kind: String(r["kind"]),
+    filePath: String(r["relative_path"]),
+    startLine: Number(r["start_line"]),
+    endLine: Number(r["end_line"]),
+    provenance: r["provenance"] as Provenance,
+    confidence: Number(r["confidence"]),
+    metadataJson: (r["metadata_json"] as string | null) ?? null,
+  };
 }
 
 /**
@@ -130,6 +147,31 @@ export class UnifiedReadView {
         status: r["status"] as DeltaChangeRow["status"],
         contentHash: (r["content_hash"] as string | null) ?? null,
       }));
+  }
+
+  /** Nodes whose URI, name, or qualified name (`Class.method`) is exactly `query`. */
+  findNodesByExactName(query: string): StoredNodeRow[] {
+    const tail = query.slice(query.lastIndexOf(".") + 1);
+    const out: StoredNodeRow[] = [];
+    const collect = (db: SqliteDatabase, applyTombstone: boolean): void => {
+      const rows = db
+        .prepare(
+          `SELECT n.symbol_uri, n.name, n.kind, f.relative_path, n.start_line, n.end_line,
+                  n.provenance, n.confidence, n.metadata_json
+             FROM nodes n JOIN files f ON f.id = n.file_id
+            WHERE n.symbol_uri = ? OR n.name = ?
+               OR (n.name = ? AND substr(n.symbol_uri, instr(n.symbol_uri, '#') + 1) = ?)
+            ORDER BY n.symbol_uri`,
+        )
+        .all(query, query, tail, query) as Array<Record<string, unknown>>;
+      for (const r of rows) {
+        const row = toNodeRow(r);
+        if (!(applyTombstone && this.tombstones.has(row.filePath))) out.push(row);
+      }
+    };
+    if (this.deltaDb !== undefined) collect(this.deltaDb, false);
+    collect(this.baseDb, true);
+    return out;
   }
 
   findNodesByUriOrName(query: string, limit = 50): StoredNodeRow[] {
@@ -251,26 +293,18 @@ export class UnifiedReadView {
       WHERE f.relative_path = ?
       ORDER BY n.start_line ASC
     `;
-    const mapRow = (r: Record<string, unknown>): StoredNodeRow => ({
-      symbolUri: String(r["symbol_uri"]),
-      name: String(r["name"]),
-      kind: String(r["kind"]),
-      filePath: String(r["relative_path"]),
-      startLine: Number(r["start_line"]),
-      endLine: Number(r["end_line"]),
-      provenance: r["provenance"] as Provenance,
-      confidence: Number(r["confidence"]),
-      metadataJson: (r["metadata_json"] as string | null) ?? null,
-    });
-
     const deltaRows =
       this.deltaDb !== undefined
-        ? this.deltaDb.prepare(queryText).all(relativePath).map(mapRow)
+        ? this.deltaDb.prepare(queryText).all(relativePath).map(toNodeRow)
         : [];
     if (deltaRows.length > 0 || this.tombstones.has(relativePath)) {
       return deltaRows;
     }
-    return this.baseDb.prepare(queryText).all(relativePath).map(mapRow);
+    return this.baseDb.prepare(queryText).all(relativePath).map(toNodeRow);
+  }
+
+  isOutdated(): boolean {
+    return readStoreMeta(this.baseDb)["graph_version"] !== GRAPH_VERSION;
   }
 
   getStatus(): StoreStatusSummary {
@@ -280,7 +314,7 @@ export class UnifiedReadView {
 
     const deltaCountRow =
       this.deltaDb !== undefined
-        ? (this.deltaDb.prepare("SELECT COUNT(*) AS cnt FROM files").get() as
+        ? (this.deltaDb.prepare("SELECT COUNT(*) AS cnt FROM delta_files WHERE status <> 'deleted'").get() as
             | { cnt?: number }
             | undefined)
         : undefined;
@@ -307,6 +341,7 @@ export class UnifiedReadView {
       baseFileCount: Number(baseCountRow?.cnt ?? 0),
       deltaFileCount: Number(deltaCountRow?.cnt ?? 0),
       tombstoneCount: this.tombstones.size,
+      outdated: this.isOutdated(),
       failedFiles,
     };
   }

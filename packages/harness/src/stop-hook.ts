@@ -12,6 +12,9 @@ export interface StopGateCheckResult {
   passed: boolean;
   blockingCount: number;
   shrunkCount: number;
+  /** Why the work is not proven by a test run; blocks on its own. */
+  unproven?: string | undefined;
+  note?: string | undefined;
   details: string[];
 }
 
@@ -112,18 +115,24 @@ export async function evaluateStopHook(
         : "";
     return {
       exitCode: 0,
-      stderr: `[kolid-stop] SARIF ratchet passed${shrunkNote}.\n`,
+      stderr: `[kolid-stop] SARIF ratchet passed${shrunkNote}.${result.note === undefined ? "" : ` Note: ${result.note}.`}\n`,
       skippedDueToLoopGuard: false,
     };
   }
 
   if (!count()) return giveUp(`${result.blockingCount} new violation(s) and cannot count retries`);
 
-  const lines = [
-    `[kolid-stop] BLOCKED: ${result.blockingCount} new SARIF violation(s) detected.`,
-    ...result.details.slice(0, 10).map((d) => `  - ${d}`),
-    `[kolid-stop] Fix the new violations above. Do NOT edit .kolid/baseline.sarif to bypass this gate.`,
-  ];
+  const lines: string[] = [];
+  if (result.blockingCount > 0 || result.unproven === undefined) {
+    lines.push(
+      `[kolid-stop] BLOCKED: ${result.blockingCount} new SARIF violation(s) detected.`,
+      ...result.details.slice(0, 10).map((d) => `  - ${d}`),
+      `[kolid-stop] Fix the new violations above. Do NOT edit .kolid/baseline.sarif to bypass this gate.`,
+    );
+  }
+  if (result.unproven !== undefined) {
+    lines.push(`[kolid-stop] BLOCKED: ${result.unproven}. Run "kolid verify" and fix what fails.`);
+  }
 
   return {
     exitCode: 2,

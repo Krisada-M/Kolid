@@ -4,7 +4,10 @@
   "title": "Kolid Configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "domains"],
+  "required": [
+    "version",
+    "domains"
+  ],
   "properties": {
     "$schema": { "type": "string" },
     "version": { "type": "integer", "const": 1 },
@@ -32,20 +35,36 @@
     "protectedPaths": {
       "type": "array",
       "items": { "type": "string" },
-      "default": [".env", ".env.*", ".kolid/baseline.sarif", ".github/workflows/**", ".claude/settings.json"]
+      "default": [
+        ".env",
+        ".env.*",
+        ".kolid/baseline.sarif",
+        ".github/workflows/**",
+        ".claude/settings.json"
+      ]
     },
     "sarif": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "baselinePath": { "type": "string", "default": ".kolid/baseline.sarif" },
-        "failOnSeverity": { "type": "string", "enum": ["error", "warning"], "default": "error" },
+        "failOnSeverity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "default": "error"
+        },
         "tools": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "command"],
+            "required": [
+              "name",
+              "command"
+            ],
             "properties": {
               "name": { "type": "string" },
               "command": { "type": "string" },
@@ -68,18 +87,64 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "preset": { "type": "string", "enum": ["matt-result-clean", "strict-ts", "functional", "custom"] },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "matt-result-clean",
+            "strict-ts",
+            "functional",
+            "custom"
+          ]
+        },
         "naming": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "files": { "type": "string", "enum": ["camelCase", "kebab-case", "snake_case", "any"] } }
+          "properties": {
+            "files": {
+              "type": "string",
+              "enum": [
+                "camelCase",
+                "kebab-case",
+                "snake_case",
+                "PascalCase",
+                "any"
+              ]
+            },
+            "overrides": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "glob",
+                  "files"
+                ],
+                "properties": {
+                  "glob": { "type": "string" },
+                  "files": {
+                    "type": "string",
+                    "enum": [
+                      "camelCase",
+                      "kebab-case",
+                      "snake_case",
+                      "PascalCase",
+                      "any"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         },
         "exports": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "forbidDefaultExport": { "type": "boolean" },
-            "allowDefaultExportGlobs": { "type": "array", "items": { "type": "string" } }
+            "allowDefaultExportGlobs": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
           }
         },
         "constraints": {
@@ -89,7 +154,33 @@
             "forbidAny": { "type": "boolean" },
             "preferNodeProtocol": { "type": "boolean" },
             "noConsoleLog": { "type": "boolean" },
-            "maxFileLines": { "type": "integer", "minimum": 20, "maximum": 5000 }
+            "maxFileLines": { "type": "integer", "minimum": 20, "maximum": 5000 },
+            "allowAnyInTests": { "type": "boolean" },
+            "maxFunctionLines": { "type": "integer", "minimum": 5, "maximum": 1000 },
+            "maxNesting": { "type": "integer", "minimum": 1, "maximum": 20 },
+            "maxParams": { "type": "integer", "minimum": 1, "maximum": 20 }
+          }
+        },
+        "architecture": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "forbiddenImports": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": { "type": "string", "minLength": 1 },
+                  "to": { "type": "string", "minLength": 1 },
+                  "allowTypeImports": { "type": "boolean" }
+                }
+              }
+            }
           }
         }
       }
@@ -99,12 +190,37 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "type", "module"],
+        "required": [
+          "id",
+          "type",
+          "module"
+        ],
         "properties": {
           "id": { "type": "string", "pattern": "\\S" },
-          "type": { "type": "string", "enum": ["domain", "checker"] },
+          "type": {
+            "type": "string",
+            "enum": [
+              "domain",
+              "checker"
+            ]
+          },
           "module": { "type": "string", "pattern": "^(?![/\\\\]|[A-Za-z]:)(?![\\s\\S]*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?=[\\s\\S]*\\S)[^\\u0000]+$" },
           "enabled": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "contracts": { "type": "boolean" },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": { "type": "string", "pattern": "\\S" },
+        "testGlobs": {
+          "type": "array",
+          "items": { "type": "string" }
         }
       }
     }

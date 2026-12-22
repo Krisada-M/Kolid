@@ -64,7 +64,9 @@ test("Go emits declarations, imports and exact literal edges with function attri
   for (const name of ["os", "database/sql", "example.com/log"]) {
     assert.ok(imports.some((uri) => uri.endsWith(`://${name}`)), name);
   }
-  const literalEdges = result.edges.filter((edge) => edge.provenance === "cross_boundary_exact");
+  // 0.95 marks a call on a known *sql.DB; other SQL literals link with less confidence.
+  const literalEdges = result.edges.filter((edge) => edge.confidence >= 0.95 && /^cross/.test(edge.provenance) && edge.kind !== "reads_column");
+  assert.equal(result.edges.find((edge) => edge.targetUri === "sql://table/not_a_database")?.confidence, 0.9);
   assert.deepEqual(literalEdges.map((edge) => edge.targetUri).sort(), [
     "env://APP_ENV", "env://GLOBAL_ENV", "sql://table/accounts", "sql://table/jobs", "sql://table/teams", "sql://table/users",
   ]);
@@ -107,9 +109,9 @@ test("Go exact SQL edges skip CTE aliases but retain real tables", async () => {
   ].join("\n");
   const result = await registry.extractFile(file("sample.go", source));
   assert.ok(result);
-  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact")
+  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact" && e.confidence >= 0.95 && e.kind !== "reads_column")
     .map((e) => e.targetUri).sort(), ["sql://table/jobs", "sql://table/recent", "sql://table/teams"]);
-  assert.equal(result.edges.filter((e) => e.targetUri === "sql://table/recent").length, 1);
+  assert.equal(result.edges.filter((e) => e.targetUri === "sql://table/recent" && e.kind === "reads_table").length, 1);
 });
 
 test("Go SQL CTE names stay in their query scope", async () => {
@@ -126,7 +128,7 @@ test("Go SQL CTE names stay in their query scope", async () => {
     "}",
   ].join("\n")));
   assert.ok(result);
-  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact")
+  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact" && e.confidence >= 0.95 && e.kind !== "reads_column")
     .map((e) => e.targetUri).sort(), [
     "sql://table/audit", "sql://table/jobs", "sql://table/jobs", "sql://table/jobs",
     "sql://table/later", "sql://table/teams", "sql://table/teams", "sql://table/users",
@@ -175,7 +177,7 @@ test("Go literal edges require imported and unshadowed receivers", async () => {
     "}",
   ].join("\n")));
   assert.ok(result);
-  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact")
+  assert.deepEqual(result.edges.filter((e) => e.provenance === "cross_boundary_exact" && e.confidence >= 0.95 && e.kind !== "reads_column")
     .map((e) => e.targetUri).sort(), [
     "env://GOOD", "sql://table/declared", "sql://table/good", "sql://table/local", "sql://table/opened",
   ]);
