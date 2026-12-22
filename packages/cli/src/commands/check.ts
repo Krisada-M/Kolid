@@ -175,8 +175,10 @@ export async function runCheckLogs(
 
   const stderrLines: string[] = [];
   for (const f of summary.blockingFindings) {
+    const line = f.result.locations?.[0]?.physicalLocation?.region?.startLine;
+    const at = line === undefined ? f.uri : `${f.uri}:${line}`;
     stderrLines.push(
-      `NEW [${f.level}] ${f.toolName}/${f.ruleId} at ${f.uri} (${f.fingerprint.slice(0, 10)}): ${f.result.message.text ?? ""}`,
+      `NEW [${f.level}] ${f.toolName}/${f.ruleId} at ${at} (${f.fingerprint.slice(0, 10)}): ${f.result.message.text ?? ""}`,
     );
   }
 
