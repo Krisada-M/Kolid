@@ -8,47 +8,30 @@ import type {
   RepoFiles,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
+import {
+  isFunctionValue,
+  patternNames,
+  readModule,
+  textOf,
+  toExpr,
+  toTypeRef,
+  unwrap,
+  type Decl,
+  type Expr,
+  type ModuleModel,
+  type TypeRef,
+} from "./module-model.js";
 import { diskFiles } from "./repo-files.js";
-import { clearTsAliasCache, loadTsPathAliases, resolveTsImportPath, type TsPathAliases } from "./tsconfig-paths.js";
+import { kid, kidOf, loadSyntaxEngine, parseSource, type Syn } from "./syntax.js";
+import { clearTsAliasCache, resolveTsImportPath, tsPathAliasesFor } from "./tsconfig-paths.js";
+import { ELEMENT_CALLBACKS, TypeResolver, type Env, type Local } from "./type-resolver.js";
 import { clearWorkspaceCache } from "./workspace-resolver.js";
 
 const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"] as const;
 
-interface ParsedImport {
-  localName: string;
-  importedName: string;
-  specifier: string;
-  resolvedFile?: string | undefined;
-  line: number;
-}
-
-function makeFileUri(relPath: string): string {
-  return `file://${relPath}`;
-}
-
-function makeSymbolUri(relPath: string, name: string): string {
-  return `ts://${relPath}#${name}`;
-}
-
-function lineNumberAt(text: string, offset: number): number {
-  let line = 1;
-  for (let i = 0; i < offset && i < text.length; i++) {
-    if (text[i] === "\n") line++;
-  }
-  return line;
-}
-
-function effectiveMatchStart(text: string, matchIndex: number): number {
-  return text[matchIndex] === "\n" ? matchIndex + 1 : matchIndex;
-}
-
-function markLineSpan(maskedLines: Set<number>, text: string, startOffset: number, endOffset: number): void {
-  const startLine = lineNumberAt(text, startOffset);
-  const endLine = lineNumberAt(text, endOffset);
-  for (let ln = startLine; ln <= endLine; ln++) {
-    maskedLines.add(ln);
-  }
-}
+const isSource = (path: string): boolean => TS_EXTS.some((ext) => path.endsWith(ext));
+const makeFileUri = (relPath: string): string => `file://${relPath}`;
+const makeSymbolUri = (relPath: string, name: string): string => `ts://${relPath}#${name}`;
 
 function extractSqlTableRefsFromLiteral(sqlText: string): string[] {
   const tables = new Set<string>();
@@ -61,446 +44,600 @@ function extractSqlTableRefsFromLiteral(sqlText: string): string[] {
   return [...tables];
 }
 
-function parseNamedSpecifiers(raw: string): Array<{ importedName: string; localName: string }> {
-  const out: Array<{ importedName: string; localName: string }> = [];
-  const withoutComments = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const part of withoutComments.split(",")) {
-    const cleaned = part.trim().replace(/^type\s+/, "");
-    if (cleaned.length === 0) continue;
-    const [importedRaw, aliasRaw] = cleaned.split(/\s+as\s+/);
-    const importedName = (importedRaw ?? "").trim();
-    const localName = (aliasRaw ?? importedName).trim();
-    if (importedName.length === 0 || localName.length === 0) continue;
-    out.push({ importedName, localName });
-  }
-  return out;
-}
+/** Module models of one file view (the worktree, or one commit's tree). */
+class ModuleSet {
+  private readonly models = new Map<string, ModuleModel | undefined>();
+  private readonly paths = new Map<string, string | undefined>();
+  readonly resolver = new TypeResolver(
+    (file) => this.model(file),
+    (from, specifier) => this.resolve(from, specifier),
+  );
 
-/**
- * Collect exported runtime symbol names from a target TS/JS module (following nested
- * `export { ... } from` and `export * from` recursively with cycle protection)
- * so `export * from "./mod.js"` barrels synthesize symbol-level `reexports` edges.
- */
-function collectExportedSymbolsFromFile(
-  repoRoot: string,
-  targetRelPath: string,
-  aliases: TsPathAliases | undefined,
-  files: RepoFiles,
-  visited = new Set<string>(),
-): string[] {
-  if (visited.has(targetRelPath)) return [];
-  visited.add(targetRelPath);
+  constructor(
+    private readonly repoRoot: string,
+    private readonly files: RepoFiles,
+  ) {}
 
-  const text = files.read(targetRelPath)?.replaceAll("\r\n", "\n");
-  if (text === undefined) return [];
-
-  const symbols = new Set<string>();
-
-  // Direct exported functions, classes, consts, enums
-  const directDeclRe =
-    /(?:^|\n)\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)/g;
-  let m: RegExpExecArray | null;
-  while ((m = directDeclRe.exec(text)) !== null) {
-    if (m[1] !== undefined) symbols.add(m[1]);
-  }
-
-  // Named re-exports: `export { a, b as c } from "./sub.js"`
-  const namedReexportRe =
-    /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
-  while ((m = namedReexportRe.exec(text)) !== null) {
-    const specs = parseNamedSpecifiers(m[1] ?? "");
-    for (const s of specs) {
-      symbols.add(s.localName);
+  resolve(from: string, specifier: string): string | undefined {
+    const key = `${from}\0${specifier}`;
+    if (!this.paths.has(key)) {
+      const aliases = tsPathAliasesFor(this.repoRoot, from, this.files);
+      this.paths.set(key, resolveTsImportPath(this.repoRoot, from, specifier, aliases, this.files));
     }
+    return this.paths.get(key);
   }
 
-  // Local export list: `export { a, b as c };`
-  const localExportListRe = /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*;?/g;
-  while ((m = localExportListRe.exec(text)) !== null) {
-    const tailAfter = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
-    if (/^\s*from\b/.test(tailAfter)) continue;
-    for (const s of parseNamedSpecifiers(m[1] ?? "")) {
-      symbols.add(s.localName);
+  add(file: string, text: string): { root: Syn; model: ModuleModel } {
+    const root = parseSource(file, text);
+    const model = readModule(text, root);
+    this.models.set(file, model);
+    return { root, model };
+  }
+
+  model(file: string): ModuleModel | undefined {
+    if (!this.models.has(file)) {
+      const text = isSource(file) ? this.files.read(file)?.replaceAll("\r\n", "\n") : undefined;
+      if (text === undefined) this.models.set(file, undefined);
+      else this.add(file, text);
     }
+    return this.models.get(file);
   }
 
-  // Nested `export * from "./sub.js"`
-  const starReexportRe =
-    /(?:^|\n)\s*export\s+\*\s+from\s+["']([^"']+)["']/g;
-  while ((m = starReexportRe.exec(text)) !== null) {
-    const subSpec = m[1] ?? "";
-    const subFile = resolveTsImportPath(repoRoot, targetRelPath, subSpec, aliases, files);
-    if (subFile !== undefined) {
-      for (const sym of collectExportedSymbolsFromFile(repoRoot, subFile, aliases, files, visited)) {
-        symbols.add(sym);
+  /** Names `file` exports, through any depth of `export *`. */
+  exportedNames(file: string, seen = new Set<string>()): Set<string> {
+    const names = new Set<string>();
+    const model = this.model(file);
+    if (model === undefined || seen.has(file)) return names;
+    seen.add(file);
+    for (const name of model.exports.keys()) if (name !== "default") names.add(name);
+    for (const r of model.reexports) {
+      if (r.exported !== undefined) names.add(r.exported);
+      else {
+        const target = this.resolve(file, r.specifier);
+        if (target !== undefined) for (const name of this.exportedNames(target, seen)) names.add(name);
       }
     }
+    return names;
   }
 
-  return [...symbols];
+  /** Symbol for export `name` of `file`: its declaration, or the barrel alias that re-exports it. */
+  exportUri(file: string, name: string, fallback = name): string {
+    const model = this.model(file);
+    const local = model?.exports.get(name);
+    if (local !== undefined) return makeSymbolUri(file, local);
+    const aliased = model?.reexports.some((r) => r.exported === name) === true;
+    return makeSymbolUri(file, name === "default" && !aliased ? fallback : name);
+  }
 }
 
 export class TsDomainProvider implements DomainProvider {
   readonly id = "ts";
   readonly extensions = TS_EXTS;
+  private readonly sets = new WeakMap<RepoFiles, ModuleSet>();
 
   constructor() {
     // One provider lives for one index/reconcile run: a long-lived server must re-read
-    // tsconfig paths and workspace manifests on the next one.
+    // tsconfig paths, workspace manifests and module models on the next one.
     clearTsAliasCache();
     clearWorkspaceCache();
   }
 
   canHandle(relativePath: string): boolean {
-    return TS_EXTS.some((ext) => relativePath.endsWith(ext));
+    return isSource(relativePath);
   }
 
   resolveModule(ctx: ModuleRefContext): string | undefined {
     const files = ctx.files ?? diskFiles(ctx.repoRoot);
-    const aliases = loadTsPathAliases(ctx.repoRoot, files);
+    const aliases = tsPathAliasesFor(ctx.repoRoot, ctx.relativePath, files);
     return resolveTsImportPath(ctx.repoRoot, ctx.relativePath, ctx.specifier, aliases, files);
   }
 
-  extract(ctx: DomainExtractContext): ExtractedFileResult {
+  async extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> {
+    await loadSyntaxEngine();
     const files = ctx.files ?? diskFiles(ctx.repoRoot);
-    const aliases = loadTsPathAliases(ctx.repoRoot, files);
-    const normalizedText = ctx.sourceText.replaceAll("\r\n", "\n");
-    const lines = normalizedText.split("\n");
-
-    const nodes: CanonicalNode[] = [];
-    const edges: CanonicalEdge[] = [];
-    const unresolvedRefs: UnresolvedRefInput[] = [];
-    const fileUri = makeFileUri(ctx.relativePath);
-    const nonCallLines = new Set<number>();
-
-    // 1. Parse explicit single-line & multiline imports (named, default, namespace)
-    const importsByLocal = new Map<string, ParsedImport>();
-    const namedImportRe =
-      /(?:^|\n)\s*import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
-    const defaultImportRe =
-      /(?:^|\n)\s*import\s+(?:type\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/g;
-    const namespaceImportRe =
-      /(?:^|\n)\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/g;
-
-    let match: RegExpExecArray | null;
-
-    while ((match = namedImportRe.exec(normalizedText)) !== null) {
-      const specifiersRaw = match[1] ?? "";
-      const moduleSpec = match[2] ?? "";
-      const startOff = effectiveMatchStart(normalizedText, match.index);
-      const lineNo = lineNumberAt(normalizedText, startOff);
-      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
-
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
-      if (resolvedFile !== undefined) {
-        edges.push({
-          sourceUri: fileUri,
-          targetUri: makeFileUri(resolvedFile),
-          kind: "imports",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      }
-
-      for (const spec of parseNamedSpecifiers(specifiersRaw)) {
-        importsByLocal.set(spec.localName, {
-          localName: spec.localName,
-          importedName: spec.importedName,
-          specifier: moduleSpec,
-          resolvedFile,
-          line: lineNo,
-        });
-      }
-    }
-
-    while ((match = defaultImportRe.exec(normalizedText)) !== null) {
-      const localName = match[1] ?? "";
-      const moduleSpec = match[2] ?? "";
-      const startOff = effectiveMatchStart(normalizedText, match.index);
-      const lineNo = lineNumberAt(normalizedText, startOff);
-      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
-
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
-      if (resolvedFile !== undefined) {
-        edges.push({
-          sourceUri: fileUri,
-          targetUri: makeFileUri(resolvedFile),
-          kind: "imports",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      }
-      if (localName.length > 0 && !importsByLocal.has(localName)) {
-        importsByLocal.set(localName, {
-          localName,
-          importedName: localName,
-          specifier: moduleSpec,
-          resolvedFile,
-          line: lineNo,
-        });
-      }
-    }
-
-    while ((match = namespaceImportRe.exec(normalizedText)) !== null) {
-      const moduleSpec = match[2] ?? "";
-      const startOff = effectiveMatchStart(normalizedText, match.index);
-      const lineNo = lineNumberAt(normalizedText, startOff);
-      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
-
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
-      if (resolvedFile !== undefined) {
-        edges.push({
-          sourceUri: fileUri,
-          targetUri: makeFileUri(resolvedFile),
-          kind: "imports",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      }
-    }
-
-    // 1b. Parse barrel re-exports: `export { a, b as c } from "./mod.js"` & `export * from "./mod.js"`
-    const namedReexportRe =
-      /(?:^|\n)\s*export\s+(?:type\s+)?\{([^;{}]*)\}\s*from\s*["']([^"']+)["']/g;
-    const starReexportRe =
-      /(?:^|\n)\s*export\s+\*(?:\s+as\s+([A-Za-z_$][\w$]*))?\s+from\s+["']([^"']+)["']/g;
-
-    while ((match = namedReexportRe.exec(normalizedText)) !== null) {
-      const specifiersRaw = match[1] ?? "";
-      const moduleSpec = match[2] ?? "";
-      const startOff = effectiveMatchStart(normalizedText, match.index);
-      const lineNo = lineNumberAt(normalizedText, startOff);
-      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
-
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
-      if (resolvedFile === undefined) continue;
-
-      edges.push({
-        sourceUri: fileUri,
-        targetUri: makeFileUri(resolvedFile),
-        kind: "imports",
-        line: lineNo,
-        provenance: "ast_syntax",
-        confidence: 0.95,
-      });
-
-      for (const spec of parseNamedSpecifiers(specifiersRaw)) {
-        edges.push({
-          sourceUri: makeSymbolUri(ctx.relativePath, spec.localName),
-          targetUri: makeSymbolUri(resolvedFile, spec.importedName),
-          kind: "reexports",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      }
-    }
-
-    while ((match = starReexportRe.exec(normalizedText)) !== null) {
-      const namespaceAlias = match[1];
-      const moduleSpec = match[2] ?? "";
-      const startOff = effectiveMatchStart(normalizedText, match.index);
-      const lineNo = lineNumberAt(normalizedText, startOff);
-      markLineSpan(nonCallLines, normalizedText, startOff, match.index + match[0].length);
-
-      const resolvedFile = resolveTsImportPath(ctx.repoRoot, ctx.relativePath, moduleSpec, aliases, files);
-      if (resolvedFile !== undefined) {
-        edges.push({
-          sourceUri: fileUri,
-          targetUri: makeFileUri(resolvedFile),
-          kind: "reexports",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.9,
-        });
-
-        // Also emit symbol-level reexports for `export * from "./mod.js"` so Reverse BFS
-        // traverses callers importing re-exported symbols through wildcard barrels.
-        if (namespaceAlias === undefined) {
-          const exportedSyms = collectExportedSymbolsFromFile(ctx.repoRoot, resolvedFile, aliases, files);
-          for (const sym of exportedSyms) {
-            edges.push({
-              sourceUri: makeSymbolUri(ctx.relativePath, sym),
-              targetUri: makeSymbolUri(resolvedFile, sym),
-              kind: "reexports",
-              line: lineNo,
-              provenance: "ast_syntax",
-              confidence: 0.9,
-            });
-          }
-        }
-      }
-    }
-
-    // 2. Extract declarations (functions, classes, exported const arrow fns incl. generics)
-    const localDecls = new Set<string>();
-    const declScopes: Array<{ name: string; uri: string; startLine: number }> = [];
-    const fnDeclRegex = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/;
-    const classDeclRegex = /^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z_$][\w$]*)/;
-    const constFnRegex =
-      /^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:<[^>()]*>\s*)?\(/;
-
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i] ?? "";
-      const lineNo = i + 1;
-
-      const fnMatch = fnDeclRegex.exec(lineText);
-      if (fnMatch?.[1] !== undefined) {
-        const name = fnMatch[1];
-        const uri = makeSymbolUri(ctx.relativePath, name);
-        localDecls.add(name);
-        declScopes.push({ name, uri, startLine: lineNo });
-        nodes.push({
-          symbolUri: uri,
-          name,
-          kind: "function",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-        continue;
-      }
-
-      const clsMatch = classDeclRegex.exec(lineText);
-      if (clsMatch?.[1] !== undefined) {
-        const name = clsMatch[1];
-        const uri = makeSymbolUri(ctx.relativePath, name);
-        localDecls.add(name);
-        declScopes.push({ name, uri, startLine: lineNo });
-        nodes.push({
-          symbolUri: uri,
-          name,
-          kind: "class",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-        continue;
-      }
-
-      const constMatch = constFnRegex.exec(lineText);
-      if (constMatch?.[1] !== undefined) {
-        const name = constMatch[1];
-        const uri = makeSymbolUri(ctx.relativePath, name);
-        localDecls.add(name);
-        declScopes.push({ name, uri, startLine: lineNo });
-        nodes.push({
-          symbolUri: uri,
-          name,
-          kind: "function",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.9,
-        });
-      }
-    }
-
-    // 3. Extract calls scoped strictly to explicit imports or local declarations
-    const KEYWORDS = new Set([
-      "if", "for", "while", "switch", "catch", "return", "new", "typeof", "function", "import", "await",
-    ]);
-    const callRegex = /\b([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>\s*)?\(/g;
-
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i] ?? "";
-      const lineNo = i + 1;
-      if (nonCallLines.has(lineNo)) continue;
-      if (/^\s*import\b/.test(lineText)) continue;
-      const scanLineText = lineText.replace(
-        /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class)\s+[A-Za-z_$][\w$]*\s*(?:<[^>]*>\s*)?(?:\([^)]*\))?(?:\s*:\s*[^{]+)?/,
-        "",
-      );
-
-      let enclosingUri = fileUri;
-      for (const scope of declScopes) {
-        if (scope.startLine <= lineNo) {
-          enclosingUri = scope.uri;
-        }
-      }
-
-      let m: RegExpExecArray | null;
-      callRegex.lastIndex = 0;
-      while ((m = callRegex.exec(scanLineText)) !== null) {
-        const callee = m[1];
-        if (callee === undefined || KEYWORDS.has(callee)) continue;
-
-        const imp = importsByLocal.get(callee);
-        if (imp !== undefined) {
-          if (imp.resolvedFile !== undefined) {
-            edges.push({
-              sourceUri: enclosingUri,
-              targetUri: makeSymbolUri(imp.resolvedFile, imp.importedName),
-              kind: "calls",
-              line: lineNo,
-              col: m.index + 1,
-              provenance: "ast_syntax",
-              confidence: 0.9,
-            });
-          } else if (!imp.specifier.startsWith("node:")) {
-            unresolvedRefs.push({
-              sourceUri: enclosingUri,
-              targetName: `${imp.specifier}#${imp.importedName}`,
-              nameTail: imp.importedName,
-              line: lineNo,
-              col: m.index + 1,
-            });
-          }
-        } else if (localDecls.has(callee) && makeSymbolUri(ctx.relativePath, callee) !== enclosingUri) {
-          edges.push({
-            sourceUri: enclosingUri,
-            targetUri: makeSymbolUri(ctx.relativePath, callee),
-            kind: "calls",
-            line: lineNo,
-            col: m.index + 1,
-            provenance: "ast_syntax",
-            confidence: 0.9,
-          });
-        }
-      }
-
-      // 4b. Declarative Drizzle ORM pgTable("table_name", ...) -> cross_boundary_exact
-      const drizzleMatch = /\bpgTable\s*\(\s*["']([a-zA-Z_][\w]*)["']/.exec(lineText);
-      if (drizzleMatch?.[1] !== undefined) {
-        edges.push({
-          sourceUri: enclosingUri,
-          targetUri: `sql://table/${drizzleMatch[1].toLowerCase()}`,
-          kind: "maps_to_table",
-          line: lineNo,
-          provenance: "cross_boundary_exact",
-          confidence: 0.95,
-        });
-      }
-
-      // 4. Cross-Boundary TS -> SQL (deterministic raw SQL template / query literal)
-      const sqlTagMatch = /(?:sql\s*`|\.query\s*\(\s*["'`])([^"'`]+)/i.exec(lineText);
-      if (sqlTagMatch?.[1] !== undefined) {
-        for (const table of extractSqlTableRefsFromLiteral(sqlTagMatch[1])) {
-          edges.push({
-            sourceUri: enclosingUri,
-            targetUri: `sql://table/${table}`,
-            kind: "reads_table",
-            line: lineNo,
-            provenance: "cross_boundary_exact",
-            confidence: 0.92,
-          });
-        }
-      }
-    }
-
+    let modules = this.sets.get(files);
+    if (modules === undefined) this.sets.set(files, (modules = new ModuleSet(ctx.repoRoot, files)));
+    const text = ctx.sourceText.replaceAll("\r\n", "\n");
+    const { root, model } = modules.add(ctx.relativePath, text);
+    const walk = new FileWalk(ctx.relativePath, text, model, modules);
+    walk.run(root);
     return {
       relativePath: ctx.relativePath,
       domainId: this.id,
       parseStatus: "ok",
-      nodes,
-      edges,
-      unresolvedRefs,
+      nodes: walk.nodes,
+      edges: walk.edges,
+      unresolvedRefs: walk.unresolvedRefs,
       objectMembers: [],
     };
+  }
+}
+
+/** A name bound inside a function: a value, or a nested function with its own symbol. */
+type Binding = Local & { uri?: string | undefined };
+
+interface Scope {
+  vars: Map<string, Binding>;
+  parent?: Scope | undefined;
+}
+
+interface Where {
+  /** Symbol that calls found here belong to. */
+  owner: string;
+  self?: string | undefined;
+  scope?: Scope | undefined;
+  /** Written return type of the enclosing function, for `return (c) => ...`. */
+  returns?: Local["contextual"];
+}
+
+function lookup(scope: Scope | undefined, name: string): Binding | undefined {
+  for (let s = scope; s !== undefined; s = s.parent) {
+    const found = s.vars.get(name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+class FileWalk {
+  readonly nodes: CanonicalNode[] = [];
+  readonly edges: CanonicalEdge[] = [];
+  readonly unresolvedRefs: UnresolvedRefInput[] = [];
+  private readonly fileUri: string;
+  private readonly spans: Array<{ uri: string; start: number; end: number }> = [];
+  private readonly resolver: TypeResolver;
+
+  constructor(
+    private readonly file: string,
+    private readonly src: string,
+    private readonly model: ModuleModel,
+    private readonly modules: ModuleSet,
+  ) {
+    this.fileUri = makeFileUri(file);
+    this.resolver = modules.resolver;
+  }
+
+  run(root: Syn): void {
+    this.moduleEdges();
+    for (const decl of this.model.decls.values()) this.declarationNode(decl);
+    for (const n of root.kids) this.topLevel(n);
+    this.crossBoundary();
+  }
+
+  private node(uri: string, name: string, kind: string, n: Syn, confidence = 0.95): void {
+    this.spans.push({ uri, start: n.line, end: n.endLine });
+    this.nodes.push({ symbolUri: uri, name, kind, startLine: n.line, endLine: n.endLine, provenance: "ast_syntax", confidence });
+  }
+
+  private edge(sourceUri: string, targetUri: string, kind: string, at: Syn | number, confidence: number): void {
+    const line = typeof at === "number" ? at : at.line;
+    const col = typeof at === "number" ? undefined : at.col;
+    this.edges.push({ sourceUri, targetUri, kind, line, col, provenance: "ast_syntax", confidence });
+  }
+
+  private moduleEdges(): void {
+    for (const { specifier, line } of this.model.importedModules) {
+      const target = this.modules.resolve(this.file, specifier);
+      if (target !== undefined) this.edge(this.fileUri, makeFileUri(target), "imports", line, 0.95);
+    }
+    for (const r of this.model.reexports) {
+      const target = this.modules.resolve(this.file, r.specifier);
+      if (target === undefined) continue;
+      if (r.imported === "*") {
+        this.edge(this.fileUri, makeFileUri(target), "reexports", r.line, 0.9);
+        // Symbol-level edges let reverse impact pass through wildcard barrels.
+        for (const name of r.exported === undefined ? this.modules.exportedNames(target) : []) {
+          this.edge(makeSymbolUri(this.file, name), this.modules.exportUri(target, name), "reexports", r.line, 0.9);
+        }
+      } else if (r.exported !== undefined) {
+        this.edge(makeSymbolUri(this.file, r.exported), this.modules.exportUri(target, r.imported), "reexports", r.line, 0.95);
+      }
+    }
+  }
+
+  private declarationNode(decl: Decl): void {
+    const uri = makeSymbolUri(this.file, decl.name);
+    this.node(uri, decl.name, decl.kind, decl.node);
+    for (const m of decl.members.values()) {
+      if (m.callable && !m.name.startsWith("(")) this.node(makeSymbolUri(this.file, `${decl.name}.${m.name}`), m.name, "method", m.node);
+    }
+    if (decl.kind !== "class" && decl.kind !== "interface") return;
+
+    const here = { file: this.file };
+    for (const [refs, kind] of [[decl.bases, "extends"], [decl.implemented, "implements"]] as const) {
+      for (const ref of refs) {
+        const base = this.resolver.resolveType(ref, here);
+        if (base?.file !== undefined) this.edge(uri, makeSymbolUri(base.file, base.name), kind, decl.node, 0.95);
+      }
+    }
+    // A call through the base type can land here, so changing this member affects those callers.
+    for (const parent of this.resolver.parents({ file: this.file, decl })) {
+      for (const m of decl.members.values()) {
+        if (!m.callable || m.name === "constructor") continue;
+        const up = this.resolver.member({ file: parent.file, name: parent.decl.name, args: [] }, m.name);
+        if (up?.member.callable !== true) continue;
+        this.edge(makeSymbolUri(up.file, `${up.owner}.${m.name}`), makeSymbolUri(this.file, `${decl.name}.${m.name}`), "dispatches", m.node, 0.7);
+      }
+    }
+  }
+
+  private topLevel(n: Syn): void {
+    if (n.type === "import_statement") return;
+    if (n.type === "export_statement") {
+      if (kid(n, "source") !== undefined || kidOf(n, "export_clause") !== undefined) return;
+      const decl = kid(n, "declaration");
+      if (decl !== undefined) {
+        for (const k of n.kids) if (k.type === "decorator") this.visit(k, { owner: this.ownerOf(decl) });
+        return this.topLevel(decl);
+      }
+      const value = kid(n, "value");
+      const owner = this.model.decls.has("default") ? makeSymbolUri(this.file, "default") : this.fileUri;
+      if (value !== undefined && value.type !== "identifier") this.declared(value, owner, "default", undefined);
+      return;
+    }
+    if (n.type === "lexical_declaration" || n.type === "variable_declaration") {
+      for (const d of n.kids) {
+        const name = kid(d, "name");
+        const value = kid(d, "value");
+        if (value === undefined) continue;
+        const text = name?.type === "identifier" ? textOf(this.src, name) : undefined;
+        const owner = text !== undefined && this.model.decls.has(text) ? makeSymbolUri(this.file, text) : this.fileUri;
+        this.declared(value, owner, text, this.contextual(toTypeRef(this.src, kid(d, "type"))));
+      }
+      return;
+    }
+    this.declared(n, this.ownerOf(n), undefined, undefined);
+  }
+
+  private ownerOf(n: Syn): string {
+    const name = kid(n, "name");
+    const text = name === undefined ? undefined : textOf(this.src, name);
+    return text !== undefined && this.model.decls.has(text) ? makeSymbolUri(this.file, text) : this.fileUri;
+  }
+
+  /** Walks a declaration's body, giving class and object-literal methods their own symbols. */
+  private declared(node: Syn, owner: string, name: string | undefined, context: Local["contextual"]): void {
+    const n = unwrap(node);
+    const label = name ?? (kid(n, "name") === undefined ? undefined : textOf(this.src, kid(n, "name") as Syn));
+    const isClass = /^(class|class_declaration|abstract_class_declaration)$/.test(n.type);
+    if (label !== undefined && this.model.decls.has(label) && (isClass || n.type === "object")) {
+      const members = this.model.decls.get(label)?.members;
+      const body = isClass ? kid(n, "body") : n;
+      for (const k of isClass ? n.kids : []) if (k !== body && !/^(class_heritage|type_identifier|identifier)$/.test(k.type)) this.visit(k, { owner });
+      for (const k of isClass ? n.kids.filter((c) => c.type === "class_heritage") : []) {
+        // `extends mixin(Base)` is a call; a plain name is already an `extends` edge.
+        for (const c of k.kids) for (const v of c.kids) if (v.type === "call_expression") this.visit(v, { owner });
+      }
+      for (const m of body?.kids ?? []) {
+        const key = kid(m, "name") ?? kid(m, "key");
+        const text = key === undefined ? undefined : textOf(this.src, key).replace(/^["']|["']$/g, "");
+        const own = text !== undefined && members?.get(text)?.callable === true;
+        this.member(m, { owner: own ? makeSymbolUri(this.file, `${label}.${text}`) : owner, self: label });
+      }
+      return;
+    }
+    if (isFunctionValue(n)) this.functionBody(n, { owner }, context);
+    else this.visit(n, { owner });
+  }
+
+  private member(m: Syn, at: Where): void {
+    if (m.type === "method_definition") this.functionBody(m, at, undefined);
+    else for (const k of m.kids) if (k.field !== "name" && k.field !== "key") this.visit(k, at);
+  }
+
+  private env(at: Where): Env {
+    return { file: this.file, self: at.self, local: (name) => lookup(at.scope, name) };
+  }
+
+  private contextual(ref: TypeRef | undefined, file = this.file): Local["contextual"] {
+    return ref === undefined ? undefined : { ref, file };
+  }
+
+  private bind(scope: Scope, pattern: Syn | undefined, local: Local): void {
+    if (pattern === undefined) return;
+    if (pattern.type === "identifier") {
+      scope.vars.set(textOf(this.src, pattern), local);
+      return;
+    }
+    if (pattern.type === "assignment_pattern") return this.bind(scope, pattern.kids[0], local);
+    if (pattern.type !== "object_pattern") {
+      for (const name of patternNames(this.src, pattern)) scope.vars.set(name, { env: local.env });
+      return;
+    }
+    // `const { api } = this` reads a property of whatever is on the right.
+    const holder = "\0object";
+    const env: Env = { ...local.env, local: (n) => (n === holder ? local : local.env.local?.(n)) };
+    for (const p of pattern.kids) {
+      const target = p.type === "pair_pattern" ? p.kids[1] : p.type === "object_assignment_pattern" ? p.kids[0] : p;
+      const key = p.type === "pair_pattern" ? p.kids[0] : target;
+      if (target === undefined || key === undefined) continue;
+      const init: Expr = { k: "member", object: { k: "id", name: holder }, name: textOf(this.src, key) };
+      if (/^(identifier|shorthand_property_identifier_pattern)$/.test(target.type)) scope.vars.set(textOf(this.src, target), { init, env });
+      else for (const name of patternNames(this.src, target)) scope.vars.set(name, { env });
+    }
+  }
+
+  private functionBody(fn: Syn, at: Where, context: Local["contextual"]): void {
+    const scope: Scope = { vars: new Map(), parent: at.scope };
+    const inside: Where = { ...at, scope };
+    const env = this.env(inside);
+    const signature = context === undefined ? undefined : this.resolver.signature(context.ref, context.file);
+
+    const single = kid(fn, "parameter");
+    const params = single !== undefined ? [single] : (kid(fn, "parameters")?.kids ?? []);
+    params.filter((p) => !/^this\b/.test(textOf(this.src, p))).forEach((p, i) => {
+      const type = toTypeRef(this.src, kid(p, "type"));
+      const expected = signature?.fn.params[i];
+      this.bind(scope, single ?? kid(p, "pattern") ?? p, {
+        type,
+        init: type === undefined ? (this.elementParam?.at === fn && i === 0 ? this.elementParam.init : toExpr(this.src, kid(p, "value"))) : undefined,
+        contextual: expected === undefined || signature === undefined ? undefined : { ref: expected, file: signature.file },
+        env: this.elementParam?.at === fn && i === 0 ? this.elementParam.env : env,
+      });
+      for (const k of p.kids) if (k.field === "value" || k.type === "decorator") this.visit(k, inside);
+    });
+    if (fn.type === "function_expression") {
+      const own = kid(fn, "name");
+      if (own !== undefined) scope.vars.set(textOf(this.src, own), { env });
+    }
+
+    const written = toTypeRef(this.src, kid(fn, "return_type"));
+    inside.returns = written !== undefined ? this.contextual(written) : this.contextual(signature?.fn.returns, signature?.file);
+    for (const k of fn.kids) if (k.type === "decorator") this.visit(k, at);
+    const body = kid(fn, "body");
+    if (body === undefined) return;
+    if (body.type === "statement_block") this.visit(body, inside);
+    else this.value(body, inside, inside.returns);
+  }
+
+  /** Element type for the callback of `list.map((x) => ...)`, set just before its body is walked. */
+  private elementParam: { at: Syn; init: Expr; env: Env } | undefined;
+
+  private value(node: Syn, at: Where, context: Local["contextual"]): void {
+    const n = unwrap(node);
+    if (isFunctionValue(n)) this.functionBody(n, at, context);
+    else this.visit(n, at);
+  }
+
+  private block(n: Syn, at: Where): Where {
+    const scope: Scope = { vars: new Map(), parent: at.scope };
+    const inside: Where = { ...at, scope };
+    const env = this.env(inside);
+    for (const k of n.kids) {
+      const name = kid(k, "name");
+      if (/^(generator_)?function_declaration$/.test(k.type) && name !== undefined) {
+        this.nested(scope, textOf(this.src, name), k, at, env);
+      } else if (/^(lexical|variable)_declaration$/.test(k.type)) {
+        for (const d of k.kids) {
+          const id = kid(d, "name");
+          const value = kid(d, "value");
+          const fn = value === undefined ? undefined : unwrap(value);
+          if (id?.type === "identifier" && isFunctionValue(fn)) this.nested(scope, textOf(this.src, id), d, at, env);
+          else this.bind(scope, id, { type: toTypeRef(this.src, kid(d, "type")), init: toExpr(this.src, value), env });
+        }
+      } else if (/^(abstract_)?class_declaration$/.test(k.type) && name !== undefined) {
+        scope.vars.set(textOf(this.src, name), { env });
+      }
+    }
+    return inside;
+  }
+
+  /** A named function inside another gets a symbol, while its calls still count for the outer one. */
+  private nested(scope: Scope, name: string, n: Syn, at: Where, env: Env): void {
+    const uri = at.owner.includes("#") ? `${at.owner}.${name}` : makeSymbolUri(this.file, name);
+    if (!this.nodes.some((k) => k.symbolUri === uri)) this.node(uri, name, "nested_function", n, 0.9);
+    scope.vars.set(name, { env, uri });
+  }
+
+  private visit(n: Syn, at: Where): void {
+    switch (n.type) {
+      case "statement_block":
+      case "switch_body": {
+        const inside = this.block(n, at);
+        for (const k of n.kids) this.visit(k, inside);
+        return;
+      }
+      case "lexical_declaration":
+      case "variable_declaration":
+        for (const d of n.kids) {
+          const value = kid(d, "value");
+          if (value !== undefined) this.value(value, at, this.contextual(toTypeRef(this.src, kid(d, "type"))));
+        }
+        return;
+      case "for_statement":
+      case "for_in_statement": {
+        const scope: Scope = { vars: new Map(), parent: at.scope };
+        const inside: Where = { ...at, scope };
+        const env = this.env(inside);
+        const left = kid(n, "left");
+        const right = toExpr(this.src, kid(n, "right"));
+        const ofLoop = left !== undefined && /\bof\b/.test(this.src.slice(left.end, kid(n, "right")?.start ?? left.end));
+        this.bind(scope, left, { init: ofLoop && right !== undefined ? { k: "element", value: right } : undefined, env: this.env(at) });
+        const init = kid(n, "initializer");
+        for (const d of init?.kids ?? []) {
+          this.bind(scope, kid(d, "name"), { type: toTypeRef(this.src, kid(d, "type")), init: toExpr(this.src, kid(d, "value")), env });
+        }
+        for (const k of n.kids) if (k !== left) this.visit(k, inside);
+        return;
+      }
+      case "catch_clause": {
+        const scope: Scope = { vars: new Map(), parent: at.scope };
+        this.bind(scope, kid(n, "parameter"), { env: this.env(at) });
+        for (const k of n.kids) if (k.field !== "parameter") this.visit(k, { ...at, scope });
+        return;
+      }
+      case "return_statement":
+        if (n.kids[0] !== undefined) this.value(n.kids[0], at, at.returns);
+        return;
+      case "function_declaration":
+      case "generator_function_declaration":
+      case "arrow_function":
+      case "function_expression":
+      case "generator_function":
+      case "method_definition":
+        return this.functionBody(n, at, undefined);
+      case "class":
+      case "class_declaration":
+      case "abstract_class_declaration":
+        // A class inside a function has no symbol of its own, so `this` is unknown within it.
+        for (const k of n.kids) if (k.field !== "name") this.visit(k, { ...at, self: undefined });
+        return;
+      case "call_expression":
+        return this.call(n, at);
+      case "new_expression": {
+        const callee = kid(n, "constructor");
+        if (callee !== undefined) this.linkCall(callee, at);
+        for (const k of n.kids) if (k !== callee && k.type !== "type_arguments") this.visit(k, at);
+        return;
+      }
+      case "jsx_opening_element":
+      case "jsx_self_closing_element": {
+        const name = kid(n, "name");
+        if (name !== undefined && /^[A-Z]|\./.test(textOf(this.src, name))) this.linkCall(name, at, "renders");
+        for (const k of n.kids) if (k !== name) this.visit(k, at);
+        return;
+      }
+      case "member_expression": {
+        const object = kid(n, "object");
+        if (object !== undefined) this.visit(object, at);
+        return;
+      }
+      case "identifier":
+      case "shorthand_property_identifier":
+        return this.reference(n, at);
+      case "jsx_closing_element":
+      case "type_annotation":
+      case "type_arguments":
+      case "type_parameters":
+      case "interface_declaration":
+      case "type_alias_declaration":
+      case "enum_declaration":
+        return;
+      default:
+        for (const k of n.kids) this.visit(k, at);
+    }
+  }
+
+  private call(n: Syn, at: Where): void {
+    const raw = kid(n, "function");
+    const args = kid(n, "arguments");
+    const callee = raw === undefined ? undefined : unwrap(raw);
+    if (callee?.type === "import") {
+      const spec = args?.kids[0];
+      const target = spec?.type === "string" ? this.modules.resolve(this.file, textOf(this.src, spec).slice(1, -1)) : undefined;
+      if (target !== undefined) this.edge(at.owner, makeFileUri(target), "imports", n, 0.9);
+    } else if (callee !== undefined) this.linkCall(callee, at);
+
+    const expr = toExpr(this.src, callee);
+    const env = this.env(at);
+    const target = expr === undefined ? undefined : this.resolver.target(expr, env);
+    const params = target === undefined ? undefined : "decl" in target ? target.decl.params : target.member.params;
+    if (args?.type !== "arguments") {
+      if (args !== undefined) this.visit(args, at);
+      return;
+    }
+    args.kids.forEach((arg, i) => {
+      if (isFunctionValue(unwrap(arg)) && target === undefined && expr?.k === "member" && ELEMENT_CALLBACKS.has(expr.name) && i === 0) {
+        this.elementParam = { at: unwrap(arg), init: { k: "element", value: expr.object }, env };
+      }
+      this.value(arg, at, target === undefined ? undefined : this.contextual(params?.[i], target.file));
+    });
+  }
+
+  private linkCall(node: Syn, at: Where, kind: "calls" | "renders" = "calls"): void {
+    const n = unwrap(node);
+    if (n.type === "identifier") return this.linkName(n, at, kind);
+    if (n.type === "super") {
+      const base = this.resolver.target({ k: "super" }, this.env(at));
+      if (base !== undefined && "decl" in base) this.edge(at.owner, makeSymbolUri(base.file, base.decl.name), kind, n, 0.9);
+      return;
+    }
+    if (n.type !== "member_expression") return this.visit(n, at);
+    const object = kid(n, "object");
+    const property = kid(n, "property");
+    if (object !== undefined && object.type !== "identifier") this.visit(object, at);
+    const expr = toExpr(this.src, n);
+    if (expr?.k !== "member" || property === undefined) return;
+
+    // `ns.fn()` on `import * as ns`
+    if (expr.object.k === "id" && lookup(at.scope, expr.object.name) === undefined) {
+      const imp = this.model.imports.get(expr.object.name);
+      const module = imp?.imported === "*" ? this.modules.resolve(this.file, imp.specifier) : undefined;
+      if (module !== undefined) {
+        if (this.resolver.exported(module, expr.name) !== undefined) {
+          this.edge(at.owner, this.modules.exportUri(module, expr.name), kind, property, 0.9);
+        }
+        return;
+      }
+    }
+    const found = this.resolver.target(expr, this.env(at));
+    if (found === undefined) return;
+    if ("decl" in found) this.edge(at.owner, makeSymbolUri(found.file, found.decl.name), kind, property, 0.85);
+    else if (found.member.callable) {
+      this.edge(at.owner, makeSymbolUri(found.file, `${found.owner}.${found.member.name}`), kind, property, 0.85);
+    }
+  }
+
+  /** Links a bare name. Names bound by a parameter or local variable never link to a module symbol. */
+  private linkName(n: Syn, at: Where, kind: string): void {
+    const name = textOf(this.src, n);
+    const local = lookup(at.scope, name);
+    if (local !== undefined) {
+      if (local.uri !== undefined) this.edge(at.owner, local.uri, kind, n, 0.9);
+      return;
+    }
+    const decl = this.model.decls.get(name);
+    if (decl !== undefined) {
+      const uri = makeSymbolUri(this.file, name);
+      if (uri !== at.owner) this.edge(at.owner, uri, kind, n, 0.9);
+      return;
+    }
+    const imp = this.model.imports.get(name);
+    if (imp === undefined) return;
+    const target = this.modules.resolve(this.file, imp.specifier);
+    if (target !== undefined) {
+      const uri = imp.imported === "*" ? makeFileUri(target) : this.modules.exportUri(target, imp.imported, name);
+      this.edge(at.owner, uri, kind, n, 0.9);
+    } else if (!imp.specifier.startsWith("node:") && kind !== "references") {
+      const tail = imp.imported === "default" || imp.imported === "*" ? name : imp.imported;
+      this.unresolvedRefs.push({ sourceUri: at.owner, targetName: `${imp.specifier}#${tail}`, nameTail: tail, line: n.line, col: n.col });
+    }
+  }
+
+  /** A function or class used as a value: `app.use(handler)`. */
+  private reference(n: Syn, at: Where): void {
+    const name = textOf(this.src, n);
+    if (lookup(at.scope, name) !== undefined) return;
+    const found = this.resolver.entity(this.file, name);
+    if (found === undefined || "module" in found) return;
+    if (found.decl.kind === "function" || found.decl.kind === "class") this.linkName(n, at, "references");
+  }
+
+  private ownerAt(line: number): string {
+    let best = { uri: this.fileUri, size: Number.POSITIVE_INFINITY };
+    for (const s of this.spans) {
+      if (s.start <= line && line <= s.end && s.end - s.start < best.size) best = { uri: s.uri, size: s.end - s.start };
+    }
+    return best.uri;
+  }
+
+  /** TS -> SQL: Drizzle tables and raw SQL literals. */
+  private crossBoundary(): void {
+    this.src.split("\n").forEach((lineText, i) => {
+      const line = i + 1;
+      const push = (table: string, kind: string, confidence: number): void => {
+        this.edges.push({
+          sourceUri: this.ownerAt(line),
+          targetUri: `sql://table/${table}`,
+          kind,
+          line,
+          provenance: "cross_boundary_exact",
+          confidence,
+        });
+      };
+      const drizzle = /\bpgTable\s*\(\s*["']([a-zA-Z_][\w]*)["']/.exec(lineText);
+      if (drizzle?.[1] !== undefined) push(drizzle[1].toLowerCase(), "maps_to_table", 0.95);
+      const sql = /(?:sql\s*`|\.query\s*\(\s*["'`])([^"'`]+)/i.exec(lineText);
+      for (const table of sql?.[1] === undefined ? [] : extractSqlTableRefsFromLiteral(sql[1])) push(table, "reads_table", 0.92);
+    });
   }
 }

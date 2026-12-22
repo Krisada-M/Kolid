@@ -19,11 +19,14 @@ export function computeReverseImpact(
   const maxDepth = options.maxDepth ?? 4;
   const maxNodes = options.maxNodes ?? 200;
 
-  const matched = view.findNodesByUriOrName(targetUriOrName, 10);
-  const seedUri = matched[0]?.symbolUri ?? targetUriOrName;
+  const matched = view.findNodesByExactName(targetUriOrName);
+  // Overloads share one URI, so only distinct URIs make a name ambiguous.
+  const definitions = [...new Map(matched.map((n) => [n.symbolUri, n])).values()];
+  const seeds = definitions.length > 0 ? definitions.map((n) => n.symbolUri) : [targetUriOrName];
+  const seedUri = seeds[0] ?? targetUriOrName;
 
-  const visited = new Set<string>([seedUri]);
-  const queue: Array<{ uri: string; depth: number }> = [{ uri: seedUri, depth: 0 }];
+  const visited = new Set<string>(seeds);
+  const queue: Array<{ uri: string; depth: number }> = seeds.map((uri) => ({ uri, depth: 0 }));
   const hops: ImpactHop[] = [];
   let truncated = false;
 
@@ -33,7 +36,12 @@ export function computeReverseImpact(
     if (current.depth >= maxDepth) continue;
 
     const incoming = view.getIncomingEdges(current.uri);
+    // One caller can call the target on many lines; that is one hop, not many.
+    const seen = new Set<string>();
     for (const edge of incoming) {
+      const key = `${edge.kind} ${edge.sourceUri}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (hops.length >= maxNodes) {
         truncated = true;
         break;
@@ -63,7 +71,10 @@ export function computeReverseImpact(
 
   if (matched.length === 0 && hops.length === 0) {
     risk = "UNKNOWN";
-    riskNote = `NoConfidentMatch: symbol "${targetUriOrName}" was not resolved in the active graph.`;
+    const near = [...new Set(view.findNodesByUriOrName(targetUriOrName, 5).map((n) => n.symbolUri))];
+    riskNote =
+      `NoConfidentMatch: symbol "${targetUriOrName}" was not resolved in the active graph.` +
+      (near.length > 0 ? ` Similar symbols: ${near.join(", ")}` : "");
   } else if (hops.length === 0) {
     risk = "UNKNOWN";
     riskNote =
@@ -76,10 +87,19 @@ export function computeReverseImpact(
     risk = "LOW";
   }
 
+  const ambiguous = definitions.length > 1;
+  if (ambiguous) {
+    const list = `"${targetUriOrName}" has ${definitions.length} definitions and hops cover all of them; pass one URI to narrow: ${seeds.join(", ")}`;
+    riskNote = riskNote === undefined ? list : `${riskNote} ${list}`;
+  }
+
   return {
-    targetUri: seedUri,
+    targetUri: ambiguous ? targetUriOrName : seedUri,
     risk,
     riskNote,
+    ...(ambiguous
+      ? { candidates: definitions.map(({ symbolUri, filePath, startLine }) => ({ symbolUri, filePath, startLine })) }
+      : {}),
     hops,
     truncated,
     partial: truncated || risk === "UNKNOWN",

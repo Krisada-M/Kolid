@@ -223,5 +223,7 @@ export function resolveWorkspaceSpecifier(
     }
   }
 
-  return undefined;
+  // An unbuilt entry such as `dist/shared.esm.js` names no source file; the package's index does.
+  const index = subpath === "." ? ["src/index.ts", "src/index.tsx", "index.ts"] : [];
+  return index.map((f) => repoPath(repoRoot, join(entry.dirAbs, f))).find((path) => files.isFile(path));
 }

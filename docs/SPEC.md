@@ -10,7 +10,7 @@
 
 1. **Language-Agnostic Kernel:** โค้ดใน `packages/kernel`, `packages/store`, `packages/analyze` และ `packages/sarif` **ห้าม** อ้างอิงชื่อภาษา (`typescript`, `rust`, `sql`, `json`) หรือ AST ของภาษาใดโดยตรง ต้องคุยผ่าน `DomainProvider` interface และ Canonical Graph เท่านั้น
 2. **Strict Lazy-Engine Boundary:** Read path (`kolid hook`, `kolid status`, `kolid query`) ห้าม import WASM parser, SCIP runner หรือ heavy analyzer เพื่อให้ `PreToolUse` จบใน `< 40 ms`
-3. **No Bundled Compilers / No Native C++ Builds:** ห้ามฝังคอมไพเลอร์ลง repo ใช้ `node:sqlite` และ parser ที่เขียนด้วย TypeScript เอง (ยังไม่มี WASM dependency; ถ้าเพิ่ม parser ต้องเป็น WebAssembly เท่านั้น) เพื่อให้ติดตั้งข้าม Linux/macOS/WSL2 ได้โดยไม่ต้องมี `g++`/`python3`
+3. **No Bundled Compilers / No Native C++ Builds:** ห้ามฝังคอมไพเลอร์ลง repo ใช้ `node:sqlite` โดย `packs/ts` ใช้ `tree-sitter` WASM ที่แนบมาใน npm bundle ส่วน pack อื่นใช้ parser ที่เขียนด้วย TypeScript เอง (parser ใหม่ต้องเป็น WebAssembly เท่านั้น) เพื่อให้ติดตั้งข้าม Linux/macOS/WSL2 ได้โดยไม่ต้องมี `g++`/`python3`
 4. **Honest Uncertainty Contract:** ทุก edge ต้องมี `provenance` และ `confidence` ส่งครบถึงชั้น MCP ห้ามตัดทิ้ง หาก resolve ไม่ได้หรือเจอ dynamic boundary ต้องคืน `risk: "UNKNOWN"` หรือ `NoConfidentMatch` เสมอ ห้ามเดาเงียบๆ
 5. **Zero-Destructive Config Management:** `kolid init` ห้ามใช้ `JSON.parse` ที่ fallback เป็น `{}` แล้วเขียนทับไฟล์คอนฟิกของผู้ใช้ (`.claude/settings.json`, `.gitignore`, `.mcp.json`) หากไฟล์มี syntax error หรือ merge conflict marker ให้ abort ทันที ห้ามเขียนผ่าน symlink และห้ามฝัง absolute path ลงไฟล์ที่ commit เข้า Git
 6. **Disk is Source of Truth (`O(changed)`):** ความสดใหม่ของกราฟยึด `git diff` + `content_hash` (XXH3-64) บนดิสก์ ไม่พึ่ง background file watcher ที่ค้างหรือล็อกไฟล์
@@ -75,7 +75,7 @@ kolid/
 
 | โดเมน | Fast Local (v0.1 — จบใน 5–10 วิ) | Background / CI Upgrade (v0.2) | SARIF Gate Tool | Cross-Boundary Edges |
 | :--- | :--- | :--- | :--- | :--- |
-| **TypeScript** | regex extractor + `tsconfig` path alias resolver | `scip-typescript` (+ CST kind + Sweep-Line calls + namespaced `local N`) | Biome (`--reporter=sarif`) | `calls`, `imports`, raw SQL/ORM -> `sql://`, route -> `openapi://` |
+| **TypeScript** | `tree-sitter` WASM + type resolver จาก syntax (`packs/ts/src/type-resolver.ts`) + `tsconfig` path alias resolver | `scip-typescript` (+ CST kind + Sweep-Line calls + namespaced `local N`) | Biome (`--reporter=sarif`) | `calls`, `imports`, raw SQL/ORM -> `sql://`, route -> `openapi://` |
 | **Rust** | line-based extractor + `Cargo.toml` | `rust-analyzer scip .` (isolated subprocess + timeout) | `cargo clippy \| clippy-sarif` + `cargo-audit` | `calls`, `implements`, `sqlx`/diesel -> `sql://`, `env::var` -> `env://` |
 | **SQL (Postgres)** | hand-written extractor | `@pgsql/parser` WASM | Squawk / MigrationPilot (`--format sarif`) | `sql_table`, `sql_column`, `sql_rls_policy`, `GUARDED_BY_RLS`, lock risk |
 | **JSON** | Native `JSON.parse` -> `object_members` (ข้ามไฟล์ > 512 KB / lockfiles) | `oasdiff` (เทียบ `merge-base`, `--allow-external-refs=false`) | Biome JSON + JSON Schema validator | `package.json` workspaces, `openapi://` contracts, protected configs |

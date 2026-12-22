@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -71,7 +72,7 @@ const result = await build({
 const forbiddenExternals = new Set();
 for (const output of Object.values(result.metafile.outputs)) {
   for (const imp of output.imports) {
-    if (imp.external && !imp.path.startsWith("node:")) {
+    if (imp.external && !imp.path.startsWith("node:") && !builtinModules.includes(imp.path)) {
       forbiddenExternals.add(imp.path);
     }
   }
@@ -81,6 +82,22 @@ if (forbiddenExternals.size > 0) {
   throw new Error(
     `npm bundle leaked non-builtin external dependencies: ${[...forbiddenExternals].join(", ")}`,
   );
+}
+
+// Grammars load on demand from dist/npm/wasm, so the package needs no install-time dependency.
+const requireFromRoot = createRequire(import.meta.url);
+mkdirSync(path.join(OUT_DIR, "wasm"), { recursive: true });
+for (const [pkg, file] of [
+  ["web-tree-sitter", "web-tree-sitter.wasm"],
+  ["tree-sitter-typescript", "tree-sitter-typescript.wasm"],
+  ["tree-sitter-typescript", "tree-sitter-tsx.wasm"],
+]) {
+  copyFileSync(requireFromRoot.resolve(`${pkg}/${file}`), path.join(OUT_DIR, "wasm", file));
+}
+
+for (const pkg of ["web-tree-sitter", "tree-sitter-typescript"]) {
+  const license = path.join(REPO_ROOT, "node_modules", pkg, "LICENSE");
+  copyFileSync(license, path.join(OUT_DIR, "wasm", `${pkg}.LICENSE`));
 }
 
 const binOut = path.join(OUT_DIR, "bin.js");

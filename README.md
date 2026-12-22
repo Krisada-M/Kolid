@@ -52,6 +52,8 @@ kolid index
 # ไม่มี output บน stderr เมื่อ non-TTY, CI=true, TERM=dumb, --no-progress หรือ --quiet
 ```
 
+หลังอัปเกรด Kolid ให้รัน `kolid index` ใหม่หนึ่งครั้ง เพราะ Base Store เดิมยังเก็บกราฟจาก extractor รุ่นเก่า
+
 ดูตัวอย่างการตั้งค่าได้ที่ `kolid.example.json` (schema: `kolid.schema.json`)
 
 ### 2. วิเคราะห์กราฟโค้ด
@@ -68,6 +70,18 @@ kolid impact <symbol-or-path>
 # สรุปผลกระทบจากการเปลี่ยนแปลงใน worktree ปัจจุบันเทียบกับ Base Store
 kolid diff
 ```
+
+กราฟ TypeScript/JavaScript มี edge เหล่านี้:
+
+| Edge | ความหมาย |
+| :--- | :--- |
+| `calls` | เรียกฟังก์ชัน, method (`Class.method`) หรือ constructor |
+| `renders` | ใช้เป็น JSX element |
+| `references` | ส่งฟังก์ชันหรือ class เป็นค่า เช่น `app.use(handler)` |
+| `extends`, `implements` | สืบทอด class หรือ interface |
+| `dispatches` | เรียกผ่าน type แม่แล้วอาจไปถึง method นี้ |
+
+`kolid impact` รับ URI, ชื่อ หรือ `Class.method` ถ้าชื่อซ้ำจะรวมผลของทุก definition และแสดงรายการ URI ให้เลือก
 
 ### 3. SARIF 2.1.0 One-Way Ratchet & Git Merge Driver
 ```bash

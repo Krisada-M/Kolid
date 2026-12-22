@@ -3,6 +3,7 @@ export {
   clearTsAliasCache,
   loadTsPathAliases,
   resolveTsImportPath,
+  tsPathAliasesFor,
 } from "./tsconfig-paths.js";
 export type { TsPathAliases } from "./tsconfig-paths.js";
 export {

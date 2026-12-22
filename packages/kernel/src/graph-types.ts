@@ -113,6 +113,8 @@ export interface ImpactResult {
   targetUri: string;
   risk: RiskLevel;
   riskNote?: string | undefined;
+  /** Set when the target names several definitions; `hops` covers all of them. */
+  candidates?: Array<{ symbolUri: string; filePath: string; startLine: number }> | undefined;
   hops: ImpactHop[];
   truncated: boolean;
   partial: boolean;

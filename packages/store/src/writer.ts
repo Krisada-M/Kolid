@@ -148,10 +148,12 @@ export interface ExportedSymbol {
 /**
  * Exports per file: its declarations, plus the aliases its `reexports` edges create
  * (`<barrel>#name` -> `<target>#name`), so a barrel added later answers refs like any module.
+ * Members and nested functions are not importable, and may share a name with an export.
  */
 const EXPORTS_SQL = `
   SELECT n.name AS name, n.symbol_uri AS symbolUri, f.relative_path AS filePath, n.file_id AS fileId
     FROM nodes n JOIN files f ON f.id = n.file_id
+   WHERE n.kind NOT IN ('method', 'nested_function')
   UNION ALL
   SELECT substr(e.source_uri, instr(e.source_uri, '#') + 1), e.source_uri, f.relative_path, e.file_id
     FROM edges e JOIN files f ON f.id = e.file_id
