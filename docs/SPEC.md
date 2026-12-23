@@ -76,7 +76,9 @@ kolid/
 | โดเมน | Fast Local (v0.1 — จบใน 5–10 วิ) | Background / CI Upgrade (v0.2) | SARIF Gate Tool | Cross-Boundary Edges |
 | :--- | :--- | :--- | :--- | :--- |
 | **TypeScript** | `tree-sitter` WASM + type resolver จาก syntax (`packs/ts/src/type-resolver.ts`) + `tsconfig` path alias resolver | `scip-typescript` (+ CST kind + Sweep-Line calls + namespaced `local N`) | Biome (`--reporter=sarif`) | `calls`, `imports`, raw SQL/ORM -> `sql://`, route -> `openapi://` |
-| **Rust** | line-based extractor + `Cargo.toml` | `rust-analyzer scip .` (isolated subprocess + timeout) | `cargo clippy \| clippy-sarif` + `cargo-audit` | `calls`, `implements`, `sqlx`/diesel -> `sql://`, `env::var` -> `env://` |
+| **Python** | `tree-sitter` WASM + name resolver (`packs/syntax/src/nominal.ts`) | - | - | `calls`, `imports`, SQLAlchemy/raw SQL -> `sql://`, `os.environ` -> `env://` |
+| **Go** | `tree-sitter` WASM + name resolver, package = directory | - | - | `calls`, `imports` -> `go-pkg://`, raw SQL -> `sql://`, `os.Getenv` -> `env://` |
+| **Rust** | `tree-sitter` WASM + name resolver, crate = `mod` tree | `rust-analyzer scip .` (isolated subprocess + timeout) | `cargo clippy \| clippy-sarif` + `cargo-audit` | `calls`, `implements`, `sqlx`/diesel -> `sql://`, `env::var` -> `env://` |
 | **SQL (Postgres)** | hand-written extractor | `@pgsql/parser` WASM | Squawk / MigrationPilot (`--format sarif`) | `sql_table`, `sql_column`, `sql_rls_policy`, `GUARDED_BY_RLS`, lock risk |
 | **JSON** | Native `JSON.parse` -> `object_members` (ข้ามไฟล์ > 512 KB / lockfiles) | `oasdiff` (เทียบ `merge-base`, `--allow-external-refs=false`) | Biome JSON + JSON Schema validator | `package.json` workspaces, `openapi://` contracts, protected configs |
 

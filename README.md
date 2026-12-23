@@ -4,13 +4,13 @@
 
 Kolid checks an agent's work when it tries to stop. It blocks when:
 
-- a migration drops or renames a table or column that TypeScript, Go, Rust or SQL query files still use
+- a migration drops or renames a table or column that TypeScript, Go, Rust, Python, SQL query files or an ORM schema still use
 - the tests that reach the change have not passed on this exact code
 - new code goes against a rule you accepted for this repository
 
 It is deterministic and runs on your machine: no model, no account, no telemetry.
 
-[ภาษาไทย](README.th.md) · [Roadmap](docs/tickets/v0.2-gate.md)
+[ภาษาไทย](README.th.md) · [Roadmap](docs/tickets/v0.3.md)
 
 ```text
 [kolid-stop] BLOCKED: 3 new SARIF violation(s) detected.
@@ -42,9 +42,17 @@ Upgrading? Run `kolid index` once. `kolid status` tells you when an index is out
 
 On by default in new configs (`"contracts": true`). Kolid replays your `.sql` migrations and resolves each query to the columns it uses. It reports only what the current work changed.
 
+| Contract | Declared in | Used by | Result |
+| :-- | :-- | :-- | :-- |
+| Tables, columns | `.sql` migrations | SQL in code; Prisma, Drizzle, Diesel and SQLAlchemy schemas | blocks |
+| Environment variables | `.env.example`, `.sample`, `.template` | code that breaks without the variable | blocks |
+| Environment variables | the same | reads with a default or a check | warns |
+| HTTP endpoints | OpenAPI JSON or YAML | `fetch`, axios and openapi-fetch calls with a literal path | warns |
+| Config keys | `config/*.json` | `config.get("a.b")` | warns |
+
 When it cannot be sure, it warns in `kolid diff` and does not block: `SELECT *`, an unqualified column in a join, or a table that another database also defines.
 
-It reads SQL text. Queries built by an ORM such as Prisma, Diesel or Drizzle are not seen.
+ORM query calls such as `prisma.user.findMany()` are left to the compiler; Kolid checks the schema they come from. Migrations written in Python (Alembic, Django) are not read. `.env` files are never read, and of a template only the names.
 
 ### Proof of done
 
@@ -56,6 +64,8 @@ It reads SQL text. Queries built by an ORM such as Prisma, Diesel or Drizzle are
 kolid affected     # test files that reach the current change
 kolid verify       # runs them and records the result for this exact code
 ```
+
+Tests are chosen by what they can run, not by file: editing one function of a shared file selects the tests that reach that function. An edit to top-level statements selects everything that loads the file.
 
 The Stop hook only compares the record with your code; it never runs a command from the repository. Any later edit, except to Markdown, makes the record stale. `{dirs}` passes directories instead, for `go test {dirs}`.
 
@@ -81,14 +91,18 @@ kolid impact Server.addRoute     # who is affected, with file and confidence
 kolid diff                       # impact of the current work
 ```
 
+`kolid diff` also warns when a function you just wrote repeats one the repository has, and shows where the original is and how many callers it has. With `"duplicates": true` the warning is in `kolid check` too. It never blocks.
+
 The MCP server (`kolid mcp`) has five read-only tools. `kolid_explore` returns the source, callers, callees and call path of the symbols you name.
 
 | Language | Symbols and calls | SQL in code |
 | :-- | :-- | :-- |
 | TypeScript, JavaScript | functions, methods, JSX, inheritance, callbacks | yes |
-| Go | declarations | yes |
-| Rust | declarations | yes |
+| Python | functions, methods, attributes, inheritance | yes |
+| Go | functions, methods, embedding, interfaces of the same package | yes |
+| Rust | functions, methods, traits, workspace crates | yes |
 | SQL | tables, columns, policies, named queries | yes |
+| Prisma | models and columns | - |
 | JSON | keys | - |
 
 ## GitHub Action
@@ -104,15 +118,18 @@ For agents without hooks, and for pull requests from people:
 
 ## How well it works
 
-- **Contracts:** across 257 merged commits from 10 open-source projects, 1 was blocked by mistake (0.4%). Applying only the migrations of those commits flagged 975 uses, all in files the real commit also changed. [Method and limits](evals/contracts/README.md)
+- **Contracts:** across 282 merged commits from 11 open-source projects, 1 was blocked by mistake (0.4%). Applying only the migrations of those commits flagged 1,116 uses, all in files the real commit also changed. [Method and limits](evals/contracts/README.md)
 - **Callers named correctly, against the TypeScript compiler:** 100% of functions and 96.5% of methods in NestJS; 99.9% and 91.2% in Vue. CI fails if these drop. [Script](evals/callgraph/run.mjs)
+- **Calls linked in other languages**, on projects not used to write the rules: Python 94.2% and 91.7% (rich, celery), Go 95.7% and 99.9% (gin, caddy), Rust 91.2% and 79.6% (fd, axum). [Method](evals/languages/README.md)
+- **Test selection:** keeps 99.1% to 99.9% of the tests that really run the edited function, measured with per-test coverage. In NestJS the average selection falls from 91 files to 47. [Method](evals/affected/README.md)
 - **Not measured yet:** how much it reduces broken work by real agents. [The runner is ready](evals/agent/README.md)
 
 ## Limits
 
 - The gate is a guardrail, not a sandbox. After `hooks.stopMaxRetries` blocks (2 by default) the agent may stop.
 - An agent that sets out to forge the test record can do it. `kolid verify` in CI is the check that counts.
-- Affected tests are chosen by file, so a change to a widely imported file selects many of them.
+- Test selection can miss code that nothing in the source names, such as code a compiler generates. Run the full suite in CI.
+- Rust code that leans on traits for foreign types, as in axum, has more missing links than the rest. A symbol with no linked callers is reported as `UNKNOWN`, never as unused.
 - `kolid verify` runs `proof.command` from `kolid.json`. Use it in repositories you trust, like any test script.
 
 ## Development

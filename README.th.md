@@ -68,9 +68,14 @@ kolid style learn              # เสนอกฎจากธรรมเน�
 ```
 
 Stop hook จะบล็อกเมื่อ:
-- `"contracts": true` และมีโค้ดใช้ตารางหรือคอลัมน์ที่ migration ลบหรือเปลี่ยนชื่อไปแล้ว
+- `"contracts": true` และมีโค้ดหรือ schema ของ ORM (Prisma, Drizzle, Diesel, SQLAlchemy) ใช้ตารางหรือคอลัมน์ที่ migration ลบหรือเปลี่ยนชื่อไปแล้ว
+- `"contracts": true` และมีโค้ดที่พังเมื่อขาด env var ซึ่งถูกลบออกจาก `.env.example`
 - ตั้ง `"proof": { "command": "pnpm vitest run {files}" }` ไว้ แต่เทสต์ที่เกี่ยวยังไม่ผ่านกับโค้ดชุดนี้
 - โค้ดใหม่ผิดกฎที่รับไว้ เช่น import ย้อนทิศ
+
+`kolid diff` เตือนเพิ่มโดยไม่บล็อก: endpoint ที่หายจาก OpenAPI, key ที่หายจาก `config/*.json` และฟังก์ชันใหม่ที่ซ้ำกับของเดิม (`DUPLICATE`)
+
+`kolid affected` เลือกเทสต์จากฟังก์ชันที่แก้ ไม่ใช่ทั้งไฟล์ ภาษาที่ติดตามการเรียกได้คือ TypeScript, JavaScript, Python, Go และ Rust
 
 ### 2. วิเคราะห์กราฟโค้ด
 ```bash

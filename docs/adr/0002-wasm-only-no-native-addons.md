@@ -14,3 +14,4 @@
   - Syntax nodes are copied to plain objects and the tree is deleted in `finally`, so no WASM memory outlives a parse.
   - Method calls link only when imports, written types and simple initialisers identify the receiver. Unknown receivers produce no edge: there is no matching by name alone.
   - When a changed file gains or loses symbols, its importers are parsed again into the overlay, up to 500 files.
+- **Update (v0.3):** Python, Go and Rust use tree-sitter too, through `packs/syntax`. Each grammar loads on the first file of its language. The npm package is 0.8 MB packed, 5.6 MB unpacked.
