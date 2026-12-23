@@ -18,7 +18,7 @@ const [language, repo, only = "", max = "4000"] = process.argv.slice(2);
 const SERVERS = {
   python: { command: ["pyright-langserver", "--stdio"], files: ["*.py"], test: /(^|\/)(tests?|testing|docs|docs_src|examples?|benchmarks?)\/|(^|\/)(test_|conftest)|_test\.py$/ },
   go: { files: ["*.go"], test: /_test\.go$|(^|\/)(testdata|vendor)\// },
-  rust: { command: ["rust-analyzer"], files: ["*.rs"], test: /(^|\/)(tests|benches|examples)\// },
+  rust: { command: [process.env.RUST_ANALYZER ?? "rust-analyzer"], files: ["*.rs"], test: /(^|\/)(tests|benches|examples)\// },
 };
 const { command, files, test } = SERVERS[language];
 const root = path.resolve(repo);
@@ -85,7 +85,7 @@ async function askServer() {
   await request("initialize", {
     processId: process.pid, rootUri: pathToFileURL(root).href, workspaceFolders: [{ uri: pathToFileURL(root).href, name: "r" }],
     capabilities: { window: { workDoneProgress: true }, workspace: { configuration: true, workspaceFolders: true }, textDocument: { definition: { linkSupport: false } } },
-    initializationOptions: language === "rust" ? { checkOnSave: false, cargo: { buildScripts: { enable: false } }, procMacro: { enable: false } } : undefined,
+    initializationOptions: language === "rust" ? { checkOnSave: false, cargo: { buildScripts: { enable: false }, sysrootSrc: process.env.RUST_SRC }, procMacro: { enable: false } } : undefined,
   });
   send({ method: "initialized", params: {} });
   const languageId = language;
@@ -131,6 +131,8 @@ const score = { right: 0, wrong: 0, missing: 0, extra: 0 };
 let show = Number(process.env.SHOW ?? 0);
 for (const c of calls) {
   const link = links.get(`${c.file}:${c.line}:${c.col}`);
+  // rust-analyzer leads these to the trait method they end up in, which has another name.
+  if (language === "rust" && /^(?:to_string|into|try_into|parse)$/.test(c.name)) continue;
   const target = c.targets.find((t) => CALLABLE.test(lineText(t)) || (language === "go" && /^\s*\w+\(/.test(lineText(t))));
   // A function that calls itself is no link worth having.
   if (target !== undefined && target.file === c.file && [...spans.values()].some((s) => s.p === c.file && s.s <= c.line && c.line <= s.e && target.line >= s.s && target.line <= s.e && s.u.endsWith(c.name))) continue;

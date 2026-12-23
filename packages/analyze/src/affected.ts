@@ -78,6 +78,8 @@ interface Unit {
   members: Unit[];
   /** Runs with its holder, whoever names it. */
   open: boolean;
+  /** A member written in another file than its type. */
+  orphan?: boolean | undefined;
   lines: number[];
   uses?: Uses;
 }
@@ -95,6 +97,7 @@ interface SourceFile {
   /** Top-level symbols by name. */
   top: Map<string, Unit[]>;
   units: Unit[];
+  orphans: Map<string, Unit[]>;
   /** Constants whose value is computed when the file loads. */
   onLoad: Unit[];
   /** Unit of each line; undefined entries are top-level statements. */
@@ -135,7 +138,7 @@ class Program {
     // A file may hold no symbol at all, such as a test or a script.
     const loaded = edges.flatMap((e) => (e.targetUri.startsWith(FILE_SCHEME) ? [e.targetUri.slice(FILE_SCHEME.length)] : []));
     for (const path of new Set([...byFile.keys(), ...loaded, ...edges.map((e) => e.filePath)])) this.addFile(path, byFile.get(path) ?? [], read(path) ?? "");
-    for (const file of this.files.values()) for (const unit of file.units) if (unit.holder === undefined && unit.node !== undefined) push(this.byName, bare(unit.node.name), unit);
+    for (const file of this.files.values()) for (const unit of file.units) if (unit.holder === undefined && unit.orphan !== true && unit.node !== undefined) push(this.byName, bare(unit.node.name), unit);
     for (const e of edges) {
       const file = e.kind === MEMBER_OF ? this.files.get(e.filePath) : undefined;
       if (file !== undefined) push(this.groups, e.targetUri, file);
@@ -149,7 +152,7 @@ class Program {
     const imports = importLines(text);
     const importing = text.filter((l, i) => imports.has(i + 1) || /\brequire\(/.test(l));
     const file: SourceFile = {
-      path, id: this.files.size, module: undefined as unknown as Unit, top: new Map(), units: [], onLoad: [], owner: [], text, imports,
+      path, id: this.files.size, module: undefined as unknown as Unit, top: new Map(), units: [], onLoad: [], orphans: new Map(), owner: [], text, imports,
       importedNames: new Set(importing.flatMap((l) => l.match(WORD) ?? [])), aliases: new Map(), dependencies: new Set(), dependents: new Set(), edges: [],
     };
     for (const line of importing) for (const m of line.matchAll(/([\w$]+)(?:\s+as\s+|\s*:\s*)([\w$]+)/g)) file.aliases.set(m[2] as string, m[1] as string);
@@ -172,6 +175,9 @@ class Program {
         if (holder !== undefined) {
           unit.holder = holder;
           holder.members.push(unit);
+        } else if (dot > node.symbolUri.indexOf("#") && node.symbolUri.includes("#") && node.kind === "method") {
+          unit.orphan = true;
+          push(file.orphans, bare(node.name), unit);
         } else push(file.top, bare(node.name), unit);
       }
       units.set(node.symbolUri, unit);
@@ -217,10 +223,10 @@ class Program {
     }
     for (const file of this.files.values()) {
       for (const unit of file.units) {
-        if (unit.holder === undefined || unit.node === undefined) continue;
+        if ((unit.holder === undefined && unit.orphan !== true) || unit.node === undefined) continue;
         const name = bare(unit.node.name);
         const above = file.text.slice(Math.max(0, unit.node.startLine - 2), unit.node.startLine).map((l) => l.trim());
-        unit.open = !named.has(name) || IMPLICIT.test(name) || above.some((l) => /^(?:@|#\[)/.test(l)) || this.hasForeignBase(unit.holder);
+        unit.open = !named.has(name) || IMPLICIT.test(name) || above.some((l) => /^(?:@|#\[)/.test(l)) || (unit.holder !== undefined && this.hasForeignBase(unit.holder));
       }
     }
   }
@@ -335,6 +341,13 @@ class Program {
     for (const file of this.loads(test)) {
       add(file.module);
       file.onLoad.forEach(add);
+      // Whether the type is in play is not known here, so its members only wait for their name.
+      for (const [name, units] of file.orphans) {
+        for (const unit of units) {
+          if (unit.open || names.has(name)) add(unit);
+          else push(waiting, name, unit);
+        }
+      }
     }
     while (queue.length > 0) {
       const unit = queue.pop() as Unit;

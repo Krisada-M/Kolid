@@ -386,7 +386,7 @@ export class UnifiedReadView {
     const fileQuery = `
       SELECT f.relative_path, f.domain_id, f.parse_status,
              (SELECT COUNT(*) FROM nodes WHERE file_id = f.id) AS n,
-             (SELECT COUNT(*) FROM edges WHERE file_id = f.id) AS e,
+             (SELECT COUNT(*) FROM edges WHERE file_id = f.id AND kind <> 'member_of') AS e,
              (SELECT COUNT(*) FROM object_members WHERE file_id = f.id) AS m
       FROM files f
     `;

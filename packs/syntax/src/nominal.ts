@@ -3,10 +3,15 @@
  * name means in a scope; following values, members and base types from there is the same for all.
  */
 
-/** A written type. A tuple is named `()`, a function type `fn` with its result as only argument. */
+/**
+ * A written type. A tuple is named `()`, a function type `fn` with its result as only argument, and
+ * a value that has the members of several types `+`.
+ */
 export interface Ref {
   name: string;
   args: Ref[];
+  /** Where the name is looked up, when that is not where the type is used. */
+  scope?: string | undefined;
 }
 
 /** The part of an expression that decides what it is. */
@@ -76,6 +81,8 @@ export interface Language {
   isSelf(name: string): boolean;
   /** Result of a method of a type from outside the repository. */
   builtin?(receiver: Type, method: string): Type | undefined;
+  /** Whether a function that a type does not declare itself still returns one of the type. */
+  makes?(name: string): boolean;
   separator: string;
 }
 
@@ -110,6 +117,9 @@ export class NominalResolver {
       if (object !== undefined) {
         if ("module" in object) return this.dealias(this.language.child(object.module, e.name));
         if (object.kind === "type") return this.member(object, e.name);
+        // Fields of an enum variant.
+        const own = object.members.get(e.name);
+        if (own !== undefined) return own;
       }
       const type = this.typeOf(e.object, env);
       return type?.decl === undefined ? undefined : this.member(type.decl, e.name);
@@ -125,23 +135,28 @@ export class NominalResolver {
   resolve(ref: Ref | undefined, env: Env): Type | undefined {
     if (ref === undefined || ref.name === "") return undefined;
     return this.guard(() => {
+      if (ref.scope !== undefined && ref.scope !== env.scope) return this.resolve({ ...ref, scope: undefined }, { ...env, scope: ref.scope });
+      if (ref.name === "+") {
+        const decl: Decl = { name: "+", uri: "", kind: "type", scope: env.scope, members: new Map(), bases: ref.args };
+        return { decl, name: "+", args: [] };
+      }
       const args = (): Array<Type | undefined> => ref.args.map((a) => this.resolve(a, env));
       if (ref.name === "()" || ref.name === "fn") return { name: ref.name, args: args() };
       if (this.language.isSelf(ref.name) && env.self !== undefined) return { decl: env.self, name: env.self.name, args: [] };
       if (env.generics?.has(ref.name) === true) return this.resolve(env.generics.get(ref.name), { ...env, generics: undefined });
       const parts = ref.name.split(this.language.separator);
       const path = parts.slice(1).reduce<Expr>((object, name) => ({ k: "member", object, name }), { k: "id", name: parts[0] as string });
-      const found = this.lookupPath(path, env.scope);
+      const found = this.lookupPath(path, env);
       if (found === undefined || "module" in found) return { name: ref.name, args: args() };
       if (found.kind === "alias") return this.resolve(found.type, { scope: found.scope });
       return found.kind === "type" ? { decl: found, name: found.name, args: args() } : undefined;
     });
   }
 
-  private lookupPath(e: Expr, scope: string): Entity | undefined {
-    if (e.k === "id") return this.language.lookup(scope, e.name);
+  private lookupPath(e: Expr, env: Env): Entity | undefined {
+    if (e.k === "id") return this.language.isSelf(e.name) ? env.self : this.language.lookup(env.scope, e.name);
     if (e.k !== "member") return undefined;
-    const object = this.lookupPath(e.object, scope);
+    const object = this.lookupPath(e.object, env);
     if (object === undefined) return undefined;
     return "module" in object ? this.language.child(object.module, e.name) : object.members.get(e.name);
   }
@@ -215,6 +230,10 @@ export class NominalResolver {
             const fn = this.underlying(this.typeOf(e.callee, env));
             if (fn?.name === "fn") return fn.args[0];
             if (e.callee.k !== "member") return undefined;
+            const holder = this.entity(e.callee.object, env);
+            if (holder !== undefined && !("module" in holder) && holder.kind === "type") {
+              return this.language.makes?.(e.callee.name) === true ? { decl: holder, name: holder.name, args: [] } : undefined;
+            }
             const receiver = this.typeOf(e.callee.object, env);
             return receiver === undefined ? undefined : this.language.builtin?.(receiver, e.callee.name);
           }

@@ -5,9 +5,13 @@ import type {
   DomainExtractContext,
   DomainProvider,
   ExtractedFileResult,
+  RepoFiles,
 } from "@kolid/kernel/graph-types";
 import { dieselTables, mappedTableEdges } from "@kolid/pack-sql/orm";
 import { looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
+import { diskFiles, loadGrammars } from "@kolid/syntax";
+import { Crates } from "./crate.js";
+import { linkRustFile } from "./links.js";
 
 interface Literal {
   value: string;
@@ -35,12 +39,13 @@ export class RustDomainProvider implements DomainProvider {
   readonly id = "rust";
   readonly extensions = [".rs"] as const;
   readonly fileNames = ["Cargo.toml"] as const;
+  private readonly sets = new WeakMap<RepoFiles, Crates>();
 
   canHandle(relativePath: string): boolean {
     return relativePath.endsWith(".rs") || basename(relativePath) === "Cargo.toml";
   }
 
-  extract(ctx: DomainExtractContext): ExtractedFileResult {
+  async extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> {
     const nodes: CanonicalNode[] = [];
     const edges: CanonicalEdge[] = [];
     const lines = ctx.sourceText.replaceAll("\r\n", "\n").split("\n");
@@ -69,87 +74,36 @@ export class RustDomainProvider implements DomainProvider {
       };
     }
 
-    const fnRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-zA-Z_][\w]*)/;
-    const structRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([a-zA-Z_][\w]*)/;
-    const traitRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([a-zA-Z_][\w]*)/;
-    const implForRe = /^\s*impl(?:<[^>]+>)?\s+([a-zA-Z_][\w:]*)\s+for\s+([a-zA-Z_][\w]*)/;
-    const envVarRe = /env::var\s*\(\s*"([^"]+)"\s*\)(\s*\.\s*(?:unwrap|expect)\s*\()?/;
+    await loadGrammars("rust");
+    const files = ctx.files ?? diskFiles(ctx.repoRoot);
+    let crates = this.sets.get(files);
+    if (crates === undefined) this.sets.set(files, (crates = new Crates(files)));
+    const linked = linkRustFile(ctx.relativePath, lines.join("\n"), crates);
+    nodes.push(...linked.nodes);
+    edges.push(...linked.edges);
 
-    let currentFnUri = `file://${ctx.relativePath}`;
-    const owners: string[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i] ?? "";
-      const lineNo = i + 1;
-
-      const fnMatch = fnRe.exec(lineText);
-      const structMatch = structRe.exec(lineText);
-      const traitMatch = traitRe.exec(lineText);
-      if (fnMatch?.[1] !== undefined) {
-        const uri = `rust://${ctx.relativePath}#${fnMatch[1]}`;
-        currentFnUri = uri;
-        nodes.push({
-          symbolUri: uri,
-          name: fnMatch[1],
-          kind: "function",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      } else if (structMatch?.[1] !== undefined) {
-        nodes.push({
-          symbolUri: `rust://${ctx.relativePath}#${structMatch[1]}`,
-          name: structMatch[1],
-          kind: "struct",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      } else if (traitMatch?.[1] !== undefined) {
-        nodes.push({
-          symbolUri: `rust://${ctx.relativePath}#${traitMatch[1]}`,
-          name: traitMatch[1],
-          kind: "trait",
-          startLine: lineNo,
-          endLine: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.95,
-        });
-      }
-
-      owners[lineNo] = currentFnUri;
-      const implMatch = implForRe.exec(lineText);
-      if (implMatch?.[1] !== undefined && implMatch[2] !== undefined) {
+    const envVarRe = /env(?:::var(?:_os)?\s*\(|!\s*\()\s*"([^"]+)"\s*\)(\s*\.\s*(?:unwrap|expect)\s*\()?/g;
+    lines.forEach((text, i) => {
+      if (/^\s*\/\//.test(text)) return;
+      for (const m of text.matchAll(envVarRe)) {
+        // `env!` fails the build when the variable is missing.
+        const needed = m[2] !== undefined || m[0].startsWith("env!");
         edges.push({
-          sourceUri: `rust://${ctx.relativePath}#${implMatch[2]}`,
-          targetUri: `rust://${ctx.relativePath}#${implMatch[1]}`,
-          kind: "implements",
-          line: lineNo,
-          provenance: "ast_syntax",
-          confidence: 0.9,
-        });
-      }
-
-      const envMatch = envVarRe.exec(lineText);
-      if (envMatch?.[1] !== undefined) {
-        edges.push({
-          sourceUri: currentFnUri,
-          targetUri: `env://${envMatch[1]}`,
-          kind: envMatch[2] === undefined ? "reads_env_optional" : "reads_env",
-          line: lineNo,
+          sourceUri: linked.out.ownerAt(i + 1),
+          targetUri: `env://${m[1] as string}`,
+          kind: needed ? "reads_env" : "reads_env_optional",
+          line: i + 1,
           provenance: "cross_boundary_exact",
           confidence: 0.95,
         });
       }
-    }
+    });
 
     for (const { value, line } of stringLiterals(lines.join("\n"))) {
-      if (looksLikeSql(value, false)) edges.push(...queryEdges(value, { sourceUri: owners[line] ?? currentFnUri, line, confidence: 0.95 }));
+      if (looksLikeSql(value, false)) edges.push(...queryEdges(value, { sourceUri: linked.out.ownerAt(line), line, confidence: 0.95 }));
     }
 
-    edges.push(...dieselTables(lines.join("\n"), (_, line) => owners[line] ?? currentFnUri).flatMap(mappedTableEdges));
+    edges.push(...dieselTables(lines.join("\n"), (_, line) => linked.out.ownerAt(line)).flatMap(mappedTableEdges));
 
     return {
       relativePath: ctx.relativePath,
