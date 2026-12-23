@@ -19,3 +19,5 @@ export type { FileImport, ImportDirection } from "./files.js";
 export { findBrokenContracts } from "./contracts.js";
 export type { BrokenContract } from "./contracts.js";
 export { describeSymbols } from "./describe.js";
+export { selectTestFiles } from "./affected.js";
+export type { ChangedFile, LineRange } from "./affected.js";

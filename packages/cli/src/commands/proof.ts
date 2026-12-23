@@ -1,21 +1,30 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { affectedFiles } from "@kolid/analyze";
+import { selectTestFiles } from "@kolid/analyze";
 import type { KolidProofConfig } from "@kolid/harness";
 import { globToRegExp } from "@kolid/harness/policy";
 import type { UnifiedReadView } from "@kolid/store";
 import { withCurrentGraph } from "./gate-graph.js";
-import { evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
+import type { ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { changedRanges, evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
 
 const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/tests/*.rs"];
 /** Files per invocation, to stay below the platform's command-line limit. */
 const FILES_PER_RUN = 200;
 
-function selectTests(view: UnifiedReadView, changed: readonly string[], proof: KolidProofConfig, root: string): string[] {
+function selectTests(view: UnifiedReadView, changed: readonly string[], proof: KolidProofConfig, paths: ResolvedWorktreeStorePaths): string[] {
+  const root = paths.worktreeRoot;
+  const read = (path: string): string | undefined => {
+    try {
+      return readFileSync(join(root, path), "utf8");
+    } catch {
+      return undefined;
+    }
+  };
   const globs = (proof.testGlobs ?? DEFAULT_TEST_GLOBS).map(globToRegExp);
-  return [...affectedFiles(view, changed)]
-    .filter((f) => globs.some((g) => g.test(f)) && lstatSync(join(root, f), { throwIfNoEntry: false })?.isFile() === true)
+  return [...selectTestFiles(view, changedRanges(paths, changed), { read, isTest: (f) => globs.some((g) => g.test(f)) })]
+    .filter((f) => lstatSync(join(root, f), { throwIfNoEntry: false })?.isFile() === true)
     .sort();
 }
 
@@ -30,7 +39,7 @@ export async function runAffectedCommand(cwd: string, options: { json: boolean }
   return withCurrentGraph(cwd, (view, paths) => {
     const { changed } = fingerprint(paths);
     const proof = paths.config?.proof ?? { command: "" };
-    const tests = selectTests(view, changed, proof, paths.worktreeRoot);
+    const tests = selectTests(view, changed, proof, paths);
     process.stdout.write(options.json ? `${JSON.stringify({ changed, tests }, null, 2)}\n` : tests.map((t) => `${t}\n`).join(""));
     return 0;
   });
@@ -44,7 +53,7 @@ export async function runVerifyCommand(cwd: string): Promise<number> {
       return 1;
     }
     const before = fingerprint(paths);
-    const files = selectTests(view, before.changed, proof, paths.worktreeRoot);
+    const files = selectTests(view, before.changed, proof, paths);
     let exitCode = 0;
     if (files.length === 0) {
       process.stdout.write("[kolid verify] No test reaches the changed files, so nothing ran.\n");

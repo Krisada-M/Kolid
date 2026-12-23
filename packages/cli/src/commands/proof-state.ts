@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ChangedFile, LineRange } from "@kolid/analyze";
 import { readKolidConfig, writeFileAtomic, type KolidProofConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
@@ -42,6 +43,32 @@ export function fingerprint(paths: ResolvedWorktreeStorePaths): { stamp: string;
     else hash.update("absent");
   }
   return { stamp: hash.digest("hex"), changed };
+}
+
+/** Changed lines of each file as it is now. A new or unreadable file has no ranges: all of it changed. */
+export function changedRanges(paths: ResolvedWorktreeStorePaths, changed: readonly string[]): ChangedFile[] {
+  if (paths.indexBaseSha === "WORKTREE") return changed.map((path) => ({ path }));
+  const ranges = new Map<string, LineRange[]>();
+  let current: LineRange[] | undefined;
+  const diff = git(paths.worktreeRoot, [
+    "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/",
+    paths.indexBaseSha, "--", ".", ...NOT_CODE,
+  ]).toString("utf8");
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) current = undefined;
+    // A deleted or new file has /dev/null on one side and stays whole.
+    else if (line.startsWith("--- ")) current = line === "--- /dev/null" ? undefined : [];
+    else if (line.startsWith("+++ b/") && current !== undefined) ranges.set(line.slice(6).replace(/\t$/, ""), current);
+    else if (line.startsWith("@@ ") && current !== undefined) {
+      const at = /\+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (at === null) continue;
+      const start = Number(at[1]);
+      const count = at[2] === undefined ? 1 : Number(at[2]);
+      // Nothing is left of a pure deletion, so the lines on both sides of it stand in.
+      current.push(count === 0 ? { start: Math.max(start, 1), end: start + 1 } : { start, end: start + count - 1 });
+    }
+  }
+  return changed.map((path) => ({ path, ranges: ranges.get(path) }));
 }
 
 export const evidencePath = (paths: ResolvedWorktreeStorePaths, kind: "evidence" | "waived"): string =>

@@ -62,6 +62,75 @@ describe("Proof of Done", () => {
     assert.equal(r.kolid("affected").stdout, "test/b.test.mjs\n");
   });
 
+  describe("when a file holds several symbols", () => {
+    const edit = (t: TestContext, extra: Record<string, string>, from: string, to: string, file = "src/lib.ts") => {
+      const r = repo(t, { "kolid.json": files["kolid.json"], ...extra });
+      const text = r.read(file);
+      assert.ok(text.includes(from));
+      r.write(file, text.replace(from, to));
+      return r.kolid("affected").stdout.split("\n").filter(Boolean);
+    };
+    const lib = {
+      "src/lib.ts": "export const one = () => 1;\nexport const two = () => 2;\nexport const LIMIT = 5;\nconsole.log(LIMIT);\n",
+      "src/index.ts": 'export {\n  one,\n  two as second,\n} from "./lib";\n',
+      "test/one.test.ts": 'import {\n  one,\n} from "../src/index";\none();\n',
+      "test/two.test.ts": 'import { second as s } from "../src/index";\ns();\n',
+    };
+
+    it("selects the tests that reach the edited one, through barrels and other names", (t) => {
+      assert.deepEqual(edit(t, lib, "=> 1", "=> 3"), ["test/one.test.ts"]);
+      assert.deepEqual(edit(t, lib, "=> 2", "=> 3"), ["test/two.test.ts"]);
+    });
+
+    it("falls back to the whole file for top-level statements", (t) => {
+      assert.deepEqual(edit(t, lib, "console.log(LIMIT)", "console.log(0)"), ["test/one.test.ts", "test/two.test.ts"]);
+    });
+
+    const shape = {
+      "src/lib.ts": [
+        'import { Outside } from "framework";',
+        "export class Cart {",
+        "  #sum = () => 1;",
+        "  total() {",
+        "    return this.#sum();",
+        "  }",
+        "  clear() {",
+        "    return 0;",
+        "  }",
+        "}",
+        "export class Hook extends Outside {",
+        "  onStart() {",
+        "    return 7;",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "test/total.test.ts": 'import { Cart } from "../src/lib";\nconst c: any = new Cart();\nc.total();\n',
+      "test/clear.test.ts": 'import { Cart } from "../src/lib";\nconst { clear } = new Cart();\nclear();\n',
+      "test/hook.test.ts": 'import { Hook } from "../src/lib";\nnew Hook();\n',
+      "test/names.test.ts": 'const o = { onStart() {}, total() {} };\no.onStart();\no.total();\n',
+    };
+
+    it("reaches members through untyped objects, destructuring and private fields", (t) => {
+      assert.deepEqual(edit(t, shape, "=> 1", "=> 2"), ["test/total.test.ts"]);
+      assert.deepEqual(edit(t, shape, "return 0", "return 1"), ["test/clear.test.ts"]);
+    });
+
+    it("counts code that runs when a file loads, whoever uses its result", (t) => {
+      const eager = {
+        "src/lib.ts": "export function make() {\n  return 1;\n}\nexport function later() {\n  return 2;\n}\n",
+        "src/table.ts": 'import { later, make } from "./lib";\nexport const eager: () => number = wrap(make());\nexport const lazy = () => later();\nexport const other = 3;\nfunction wrap(n: number) {\n  return () => n;\n}\n',
+        "test/other.test.ts": 'import { other } from "../src/table";\nother;\n',
+      };
+      assert.deepEqual(edit(t, eager, "return 1", "return 5"), ["test/other.test.ts"]);
+      assert.deepEqual(edit(t, eager, "return 2", "return 5"), []);
+    });
+
+    it("runs members of a class with a base outside the repository whenever the class is used", (t) => {
+      assert.deepEqual(edit(t, shape, "return 7", "return 8"), ["test/hook.test.ts"]);
+    });
+  });
+
   it("blocks until the tests pass on this exact code", (t) => {
     const r = repo(t, files);
     assert.equal(r.stop().status, 0, "nothing changed yet");

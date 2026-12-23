@@ -284,6 +284,31 @@ export class UnifiedReadView {
     return this.queryEdges(queryText, [kind]);
   }
 
+  /** The whole graph in memory, for walks that would otherwise run a query per step. */
+  loadGraph(): { nodes: StoredNodeRow[]; edges: StoredEdgeRow[] } {
+    const edges = this.queryEdges(
+      `SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
+         FROM edges e JOIN files f ON f.id = e.file_id`,
+      [],
+    );
+    const nodes: StoredNodeRow[] = [];
+    const collect = (db: SqliteDatabase, applyTombstone: boolean): void => {
+      const rows = db
+        .prepare(
+          `SELECT n.symbol_uri, n.name, n.kind, f.relative_path, n.start_line, n.end_line, n.provenance, n.confidence, n.metadata_json
+             FROM nodes n JOIN files f ON f.id = n.file_id`,
+        )
+        .all();
+      for (const r of rows) {
+        const row = toNodeRow(r);
+        if (!(applyTombstone && this.tombstones.has(row.filePath))) nodes.push(row);
+      }
+    };
+    if (this.deltaDb !== undefined) collect(this.deltaDb, false);
+    collect(this.baseDb, true);
+    return { nodes, edges };
+  }
+
   getNodesInFile(relativePath: string): StoredNodeRow[] {
     const queryText = `
       SELECT n.symbol_uri, n.name, n.kind, f.relative_path, n.start_line, n.end_line,
