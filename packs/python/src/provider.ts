@@ -133,6 +133,11 @@ class Modules {
     return SAME.test(method) ? receiver : undefined;
   }
 
+  fixturesFor(file: string): string[] {
+    const parts = file.split("/").slice(0, -1);
+    return Array.from({ length: parts.length + 1 }, (_, i) => [...parts.slice(0, i), "conftest.py"].join("/")).filter((f) => f !== file && this.files.isFile(f));
+  }
+
   /** Files that an import statement loads. */
   loaded(from: string, to: ImportBinding): string[] {
     const target = this.path(from, to);
@@ -200,6 +205,10 @@ class FileWalk {
         loaded.add(`${file}:${s.line}`);
         out.edge(out.fileUri, `file://${file}`, "imports", s, 0.95);
       }
+    }
+    // pytest loads these for the tests below them, which use their fixtures by name.
+    if (/(?:^|\/)(?:test_[^/]*|[^/]*_test|conftest)\.py$/.test(module.file)) {
+      for (const file of this.modules.fixturesFor(module.file)) out.edge(out.fileUri, `file://${file}`, "imports", { line: 1 }, 0.9);
     }
     for (const n of statements(module.root)) {
       const left = n.type === "expression_statement" ? kid(kidOf(n, "assignment") ?? n, "left") : undefined;

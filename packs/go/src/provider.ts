@@ -5,8 +5,12 @@ import type {
   DomainExtractContext,
   DomainProvider,
   ExtractedFileResult,
+  RepoFiles,
 } from "@kolid/kernel/graph-types";
 import { looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
+import { diskFiles, loadGrammars } from "@kolid/syntax";
+import { linkGoFile } from "./links.js";
+import { Packages } from "./packages.js";
 
 type Token = { text: string; line: number; offset: number; value?: string };
 type FunctionScope = { start: number; end: number; uri: string; sqlDb: boolean; osParam: boolean };
@@ -86,12 +90,13 @@ export class GoDomainProvider implements DomainProvider {
   readonly id = "go";
   readonly extensions = [".go"] as const;
   readonly fileNames = ["go.mod"] as const;
+  private readonly sets = new WeakMap<RepoFiles, Packages>();
 
   canHandle(relativePath: string): boolean {
     return relativePath.endsWith(".go") || basename(relativePath) === "go.mod";
   }
 
-  extract(ctx: DomainExtractContext): ExtractedFileResult {
+  async extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> {
     const nodes: CanonicalNode[] = [];
     const edges: CanonicalEdge[] = [];
     const result: ExtractedFileResult = {
@@ -118,6 +123,14 @@ export class GoDomainProvider implements DomainProvider {
       return result;
     }
 
+    await loadGrammars("go");
+    const files = ctx.files ?? diskFiles(ctx.repoRoot);
+    let packages = this.sets.get(files);
+    if (packages === undefined) this.sets.set(files, (packages = new Packages(files)));
+    const linked = linkGoFile(ctx.relativePath, ctx.sourceText.replaceAll("\r\n", "\n"), packages);
+    nodes.push(...linked.nodes);
+    edges.push(...linked.edges);
+
     const tokens = tokenize(ctx.sourceText);
     const scopes: FunctionScope[] = [];
     const importPaths = new Map<string, string>();
@@ -143,29 +156,6 @@ export class GoDomainProvider implements DomainProvider {
               ? before.text : imported.value.split("/").at(-1);
           if (alias !== undefined) importPaths.set(alias, imported.value);
           if (!grouped) break;
-        }
-      }
-      if (token.text === "type" && tokens[i + 1] !== undefined) {
-        const grouped = tokens[i + 1]?.text === "(";
-        const end = grouped ? closingToken(tokens, i + 1, "(", ")") : i + 2;
-        for (let j = i + (grouped ? 2 : 1); j <= end && j < tokens.length; j++) {
-          const name = tokens[j];
-          if (name === undefined || !/^[a-zA-Z_]\w*$/.test(name.text)) continue;
-          let kindIndex = j + 1;
-          if (tokens[kindIndex]?.text === "[") kindIndex = closingToken(tokens, kindIndex, "[", "]") + 1;
-          const kind = tokens[kindIndex]?.text;
-          if (kind === "struct" || kind === "interface") {
-            nodes.push({
-              symbolUri: `go://${ctx.relativePath}#${name.text}`, name: name.text, kind,
-              startLine: grouped ? name.line : token.line, endLine: name.line,
-              provenance: "ast_syntax", confidence: 0.95,
-            });
-          }
-          if (!grouped) break;
-          if (tokens[kindIndex + 1]?.text === "{") j = closingToken(tokens, kindIndex + 1, "{", "}");
-          else j = kindIndex;
-          if (j < 0) break;
-          while (j + 1 < end && tokens[j]?.text !== ";" && tokens[j + 1]?.line === tokens[j]?.line) j++;
         }
       }
       if (token.text !== "func") continue;
@@ -200,11 +190,6 @@ export class GoDomainProvider implements DomainProvider {
       }
       const bodyEnd = tokens[bodyStart]?.text === "{" ? closingToken(tokens, bodyStart, "{", "}") : -1;
       const uri = `go://${ctx.relativePath}#${receiver === undefined ? name.text : `${receiver}.${name.text}`}`;
-      nodes.push({
-        symbolUri: uri, name: name.text, kind: receiver === undefined ? "function" : "method",
-        startLine: token.line, endLine: (tokens[bodyEnd] ?? tokens[argsEnd])?.line ?? token.line,
-        provenance: "ast_syntax", confidence: 0.95,
-      });
       if (bodyEnd !== -1) {
         const args = tokens.slice(cursor + 1, argsEnd);
         const sqlDb = args.some((part, index) => part.text === "db" &&

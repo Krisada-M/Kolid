@@ -1,6 +1,8 @@
 import type { UnifiedReadView } from "@kolid/store";
 
 const FILE_SCHEME = "file://";
+/** From a file to the group it is loaded with, such as a package; importers link to the group. */
+export const MEMBER_OF = "member_of";
 const IMPORT_KINDS = ["imports", "imports_type", "reexports"] as const;
 
 export interface FileImport {
@@ -34,7 +36,8 @@ export function affectedFiles(view: UnifiedReadView, changed: readonly string[])
   const queue = [...changed];
   while (queue.length > 0) {
     const file = queue.pop() as string;
-    const uris = new Set([FILE_SCHEME + file, ...view.getNodesInFile(file).map((n) => n.symbolUri)]);
+    const groups = view.getOutgoingEdges(FILE_SCHEME + file).filter((e) => e.kind === MEMBER_OF).map((e) => e.targetUri);
+    const uris = new Set([FILE_SCHEME + file, ...groups, ...view.getNodesInFile(file).map((n) => n.symbolUri)]);
     for (const uri of uris) {
       for (const edge of view.getIncomingEdges(uri)) {
         if (seen.has(edge.filePath)) continue;

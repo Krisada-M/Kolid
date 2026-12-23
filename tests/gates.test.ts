@@ -131,6 +131,32 @@ describe("Proof of Done", () => {
     });
   });
 
+  it("selects Go and Python tests, which name no file of their package", (t) => {
+    const r = repo(t, {
+      "kolid.json": files["kolid.json"],
+      "go.mod": "module x.dev/app\n",
+      "calc/add.go": "package calc\n\nfunc Add() int {\n\treturn 1\n}\n\nfunc Sub() int {\n\treturn 2\n}\n",
+      "calc/use.go": "package calc\n\nfunc Twice() int { return Add() * 2 }\n",
+      "calc/twice_test.go": "package calc\n\nfunc TestTwice(t *testing.T) { Twice() }\n",
+      "calc/sub_test.go": "package calc_test\n\nimport \"x.dev/app/calc\"\n\nfunc TestSub(t *testing.T) { calc.Sub() }\n",
+      "app/core.py": "def one():\n    return 1\n\ndef two():\n    return 2\n",
+      "tests/conftest.py": "import pytest\nfrom app.core import one\n\n@pytest.fixture\ndef value():\n    return one()\n",
+      "tests/test_value.py": "def test_value(value):\n    assert value\n",
+      "tests/test_two.py": "from app.core import two\n\ndef test_two():\n    two()\n",
+    });
+    const affected = () => r.kolid("affected").stdout.split("\n").filter(Boolean);
+    r.write("calc/add.go", r.read("calc/add.go").replace("return 1", "return 3"));
+    assert.deepEqual(affected(), ["calc/twice_test.go"]);
+    r.git("checkout", "-q", ".");
+    r.write("calc/add.go", r.read("calc/add.go").replace("return 2", "return 3"));
+    assert.deepEqual(affected(), ["calc/sub_test.go"]);
+    r.git("checkout", "-q", ".");
+    r.write("app/core.py", r.read("app/core.py").replace("return 2", "return 3"));
+    assert.ok(affected().includes("tests/test_two.py"));
+    r.write("app/core.py", r.read("app/core.py").replace("return 1", "return 3"));
+    assert.deepEqual(affected(), ["tests/test_two.py", "tests/test_value.py"]);
+  });
+
   it("blocks until the tests pass on this exact code", (t) => {
     const r = repo(t, files);
     assert.equal(r.stop().status, 0, "nothing changed yet");

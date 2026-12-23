@@ -1,4 +1,5 @@
 import type { StoredEdgeRow, StoredNodeRow, UnifiedReadView } from "@kolid/store";
+import { MEMBER_OF } from "./files.js";
 
 /** Inclusive lines of the current file. */
 export interface LineRange {
@@ -23,7 +24,7 @@ const WORD = /[\p{L}_$][\p{L}\p{N}_$]*/gu;
 const IMPORT_LINE = /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:type\s+)?[*{]|(?:pub(?:\([^)]*\))?\s+)?use\s)/;
 const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|#(?![[!])|\/?\*|--)/;
 /** Members that callers outside the text of a program reach: the runtime, printing, sorting, operators. */
-const IMPLICIT = /^(?:constructor|new|__\w+__|to[A-Z]\w*|valueOf|then|next|return|throw|default|String|Error|Unwrap|Is|As|Len|Less|Swap|Push|Pop|Read|Write|Close|ServeHTTP|(?:Un)?[Mm]arshal\w*|Scan|Value|Format|fmt|drop|from|into|try_from|deref|deref_mut|eq|cmp|partial_cmp|hash|clone|index|as_ref|borrow|poll|call|serialize|deserialize|setUp|tearDown|set_up|tear_down|has|ownKeys|deleteProperty|defineProperty|getOwnPropertyDescriptor|apply|construct|\w+Callback|handleEvent)$/;
+const IMPLICIT = /^(?:constructor|new|__\w+__|to[A-Z]\w*|valueOf|then|next|return|throw|default|String|Error|Unwrap|Is|As|Len|Less|Swap|Push|Pop|Read|ReadFrom|ReadAt|ReadByte|Write|WriteTo|WriteString|WriteHeader|Flush|Hijack|Seek|Close|RoundTrip|ServeHTTP|(?:Un)?[Mm]arshal\w*|Scan|Value|Format|fmt|drop|from|into|try_from|deref|deref_mut|eq|cmp|partial_cmp|hash|clone|index|as_ref|borrow|poll|call|serialize|deserialize|setUp|tearDown|set_up|tear_down|has|ownKeys|deleteProperty|defineProperty|getOwnPropertyDescriptor|apply|construct|\w+Callback|handleEvent)$/;
 const USES = new Set(["calls", "renders", "references", "extends", "implements", "dispatches"]);
 const FILE_SCHEME = "file://";
 
@@ -46,6 +47,10 @@ function importLines(lines: readonly string[]): Set<number> {
   });
   return found;
 }
+
+/** Functions that run or are handed to a framework as the file loads: Go's `init`, and decorated ones. */
+const foundOnLoad = (node: StoredNodeRow, text: readonly string[]): boolean =>
+  node.kind === "function" && (node.name === "init" || /^\s*@\w/.test(text[node.startLine - 1] ?? ""));
 
 /** `const x = make()` runs `make` at once; `const x = { run() { make(); } }` does not. */
 function runsOnLoad(unit: Unit, text: readonly string[]): boolean {
@@ -116,6 +121,8 @@ interface SourceFile {
  */
 class Program {
   readonly files = new Map<string, SourceFile>();
+  /** Files that load together, such as those of one package. */
+  private readonly groups = new Map<string, SourceFile[]>();
   private readonly byUri = new Map<string, Unit[]>();
   /** A name a barrel gives to a symbol, to that symbol. */
   private readonly renamed = new Map<string, Unit[]>();
@@ -129,6 +136,10 @@ class Program {
     const loaded = edges.flatMap((e) => (e.targetUri.startsWith(FILE_SCHEME) ? [e.targetUri.slice(FILE_SCHEME.length)] : []));
     for (const path of new Set([...byFile.keys(), ...loaded, ...edges.map((e) => e.filePath)])) this.addFile(path, byFile.get(path) ?? [], read(path) ?? "");
     for (const file of this.files.values()) for (const unit of file.units) if (unit.holder === undefined && unit.node !== undefined) push(this.byName, bare(unit.node.name), unit);
+    for (const e of edges) {
+      const file = e.kind === MEMBER_OF ? this.files.get(e.filePath) : undefined;
+      if (file !== undefined) push(this.groups, e.targetUri, file);
+    }
     for (const e of edges) this.addEdge(e);
     this.markOpen();
   }
@@ -175,7 +186,7 @@ class Program {
       // Decorators, and a base class that is computed, run when the file loads.
       if (unit !== file.module && (/^\s*@\w/.test(text[i] ?? "") || /^\s*(?:export\s+)?(?:default\s+)?class\b.*\bextends\s+[\w.]+\s*\(/.test(text[i] ?? ""))) file.module.lines.push(line);
     });
-    for (const unit of file.units) if (unit.node?.kind === "const" && unit.holder === undefined && runsOnLoad(unit, text)) file.onLoad.push(unit);
+    for (const unit of file.units) if (unit.holder === undefined && unit.node !== undefined && (unit.node.kind === "const" ? runsOnLoad(unit, text) : foundOnLoad(unit.node, text))) file.onLoad.push(unit);
   }
 
   private addEdge(e: StoredEdgeRow): void {
@@ -184,7 +195,7 @@ class Program {
     from.edges.push(e);
     const targets = this.byUri.get(e.targetUri) ?? [];
     const file = e.targetUri.startsWith(FILE_SCHEME) ? this.files.get(e.targetUri.slice(FILE_SCHEME.length)) : undefined;
-    for (const f of file === undefined ? targets.map((u) => u.file) : [file]) {
+    for (const f of file === undefined ? (this.groups.get(e.targetUri) ?? targets.map((u) => u.file)) : [file]) {
       if (f === from || f === undefined) continue;
       from.dependencies.add(f);
       f.dependents.add(from);
@@ -319,6 +330,8 @@ class Program {
         else push(waiting, name, member);
       }
     };
+    // A runner finds test functions on its own, whatever names them.
+    test.units.forEach(add);
     for (const file of this.loads(test)) {
       add(file.module);
       file.onLoad.forEach(add);

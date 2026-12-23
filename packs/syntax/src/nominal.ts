@@ -30,6 +30,8 @@ export interface Decl {
   owner?: Decl | undefined;
   members: Map<string, Decl>;
   bases: Ref[];
+  /** An interface: its functions have no body of their own. */
+  abstract?: boolean | undefined;
   /** Result of a function, type of a value, target of an alias. */
   type?: Ref | undefined;
   /** Bounds of its type parameters. */
@@ -161,6 +163,12 @@ export class NominalResolver {
     return type.bases.flatMap((ref) => this.resolve(ref, { scope: type.scope })?.decl ?? []);
   }
 
+  /** What a named collection or function type is made of. */
+  private underlying(type: Type | undefined): Type | undefined {
+    if (type?.decl?.type === undefined || type.decl.kind !== "type") return type;
+    return this.resolve(type.decl.type, this.envOf(type.decl)) ?? type;
+  }
+
   private envOf(decl: Decl): Env {
     return { scope: decl.scope, self: decl.owner, generics: decl.generics };
   }
@@ -179,7 +187,7 @@ export class NominalResolver {
         case "typed":
           return this.resolve(e.type, env);
         case "element":
-          return elementOf(this.typeOf(e.value, env));
+          return elementOf(this.underlying(this.typeOf(e.value, env)));
         case "item": {
           const type = this.typeOf(e.value, env);
           return type?.name === "()" && type.decl === undefined ? type.args[e.index] : e.index === 0 ? type : undefined;
@@ -204,7 +212,7 @@ export class NominalResolver {
         case "call": {
           const found = this.entity(e.callee, env);
           if (found === undefined) {
-            const fn = this.typeOf(e.callee, env);
+            const fn = this.underlying(this.typeOf(e.callee, env));
             if (fn?.name === "fn") return fn.args[0];
             if (e.callee.k !== "member") return undefined;
             const receiver = this.typeOf(e.callee.object, env);
@@ -213,7 +221,10 @@ export class NominalResolver {
           if ("module" in found) return undefined;
           if (found.kind === "type") return { decl: found, name: found.name, args: [] };
           const type = this.valueOf(found);
-          if (found.kind === "value") return type?.name === "fn" ? type.args[0] : undefined;
+          if (found.kind === "value") {
+            const fn = this.underlying(type);
+            return fn?.name === "fn" ? fn.args[0] : undefined;
+          }
           if (type !== undefined || e.callee.k !== "member" || this.language.builtin === undefined) return type;
           const receiver = this.typeOf(e.callee.object, env);
           return receiver === undefined ? undefined : this.language.builtin(receiver, e.callee.name);
