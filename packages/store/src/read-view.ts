@@ -290,6 +290,12 @@ export class UnifiedReadView {
     return this.tombstones.size === 0 ? [] : this.queryEdges(BY_KIND, [kind], "replaced");
   }
 
+  /** Symbols the base has in files this work changed or deleted. */
+  getReplacedSymbols(): string[] {
+    const query = this.baseDb.prepare("SELECT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ?");
+    return [...this.tombstones].flatMap((path) => query.all(path).map((r) => String(r["uri"])));
+  }
+
   /** The whole graph in memory, for walks that would otherwise run a query per step. */
   loadGraph(): { nodes: StoredNodeRow[]; edges: StoredEdgeRow[] } {
     const edges = this.queryEdges(

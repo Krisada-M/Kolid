@@ -342,3 +342,43 @@ it("explains the symbols a question names in one answer", (t) => {
   assert.ok(ask({ query: "start finish", maxChars: 1000 }).length < 1400);
   assert.match(ask({ query: "nothingLikeThis" }), /No symbols matched/);
 });
+
+describe("Duplicate helpers", () => {
+  const helper = (name: string, value: string) => [
+    `export function ${name}(${value}: string, limit: number) {`,
+    `  const parts = ${value}.trim().toLowerCase().split(/\\s+/);`,
+    "  if (parts.length > limit) return parts.slice(0, limit).join(\"-\");",
+    "  return parts.map((p) => p.replace(/[^a-z0-9]/g, \"\")).filter(Boolean).join(\"-\");",
+    "}",
+  ].join("\n") + "\n";
+  const files = {
+    "kolid.json": config({ duplicates: true }),
+    "src/slug.ts": helper("slugify", "title"),
+    "src/use.ts": 'import { slugify } from "./slug";\nexport const a = slugify("A", 3);\nexport const b = () => slugify("B", 3);\n',
+    "src/old.ts": helper("older", "text"),
+  };
+
+  it("warns about a new function that repeats one, and says who uses the original", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    assert.doesNotMatch(r.kolid("diff").stdout, /DUPLICATE/);
+    r.write("src/post.ts", `export const x = 1;\n${helper("makeSlug", "input")}`);
+    assert.match(r.kolid("diff").stdout, /DUPLICATE src\/post\.ts:2 \S+#makeSlug repeats \S+#(?:slugify|older) /);
+    assert.equal(r.kolid("check").status, 0);
+    assert.equal(r.stop().status, 0);
+  });
+
+  it("stays quiet for edits, moves, tests, short functions and other logic", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    r.write("src/old.ts", helper("older", "text").replace("limit)", "limit + 1)"));
+    r.git("mv", "src/slug.ts", "src/slugs.ts");
+    r.write("src/post.test.ts", helper("makeSlug", "input"));
+    r.write("src/short.ts", "export const one = (a: number) => a + 1;\nexport function two(a: number) {\n  return a + 1;\n}\n");
+    r.write("src/other.ts", helper("other", "input").replace("toLowerCase", "normalize").replace("slice(0, limit)", "reverse()").replace("filter(Boolean)", "sort()"));
+    r.write("src/use.ts", files["src/use.ts"].replace("./slug", "./slugs"));
+    const out = r.kolid("diff").stdout;
+    assert.match(out, /added +src\/slugs\.ts/);
+    assert.doesNotMatch(out, /DUPLICATE/);
+  });
+});

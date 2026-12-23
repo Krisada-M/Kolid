@@ -45,7 +45,7 @@ export interface RunCheckOutcome {
 }
 
 function needsGraph(config: KolidConfig): boolean {
-  return config.contracts === true || (config.style?.architecture?.forbiddenImports?.length ?? 0) > 0;
+  return config.contracts === true || config.duplicates === true || (config.style?.architecture?.forbiddenImports?.length ?? 0) > 0;
 }
 
 function createSourceResolver(cwd: string): (relativeUri: string) => string | undefined {

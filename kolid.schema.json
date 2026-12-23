@@ -211,6 +211,7 @@
       }
     },
     "contracts": { "type": "boolean" },
+    "duplicates": { "type": "boolean" },
     "proof": {
       "type": "object",
       "additionalProperties": false,
