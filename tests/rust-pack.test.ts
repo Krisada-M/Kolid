@@ -89,6 +89,14 @@ describe("Rust pack", () => {
     assert.ok((await links("crates/app/src/main.rs", "imports")).includes("file -> crates/store/src/store.rs"));
   });
 
+  it("reads long call chains in reasonable time", async (t) => {
+    const chain = Array.from({ length: 80 }, (_, i) => `.route("/${i}", get(f))`).join("\n");
+    const links = project(t, { "Cargo.toml": '[package]\nname = "web"\n', "src/lib.rs": `fn f() {}\nfn app() { Router::new()\n${chain}; }\n` });
+    const started = Date.now();
+    await links("src/lib.rs");
+    assert.ok(Date.now() - started < 2000);
+  });
+
   it("ends when glob imports form a cycle", async (t) => {
     const names = Array.from({ length: 40 }, (_, i) => `m${i}`);
     const links = project(t, {

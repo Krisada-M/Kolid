@@ -16,6 +16,9 @@ describe("query analysis", () => {
       "customers.id", "customers.name", "invoices.customer_id", "invoices.id",
     ]);
   });
+  it("takes {name: Type} for a parameter, as ClickHouse does", () => {
+    assert.deepEqual(columns("SELECT a FROM t WHERE b = {traceId: String} AND c IN ({ids: Array(String)})"), ["t.a", "t.b", "t.c"]);
+  });
   it("is unsure about an unqualified column in a join", () => {
     assert.deepEqual(columns("SELECT amount FROM invoices i JOIN customers c ON c.id = i.id"), [
       "customers.amount?", "customers.id", "invoices.amount?", "invoices.id",
@@ -192,6 +195,13 @@ describe("Contract Gate", () => {
     r.write("migrations/002_drop.sql", "ALTER TABLE invoices DROP COLUMN amount;\n");
     assert.deepEqual(r.blocked(), []);
     assert.match(r.kolid("diff").stdout, /UNKNOWN go\/store\.go/);
+  });
+
+  it("does not take a test fixture for a second database", (t) => {
+    const r = repo(t);
+    r.write("backend/tests/fixtures/base.sql", "CREATE TABLE invoices (id uuid);\n");
+    r.write("migrations/002_drop.sql", "ALTER TABLE invoices DROP COLUMN amount;\n");
+    assert.equal(r.blocked().length, 4);
   });
 
   it("is not misled by a schema dump, a second database that drops it too, or tests of the migrations", (t) => {

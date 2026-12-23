@@ -28,6 +28,9 @@ export interface BrokenContract {
 const directoryOf = (history: string): string => history.slice(history.indexOf("://") + 3);
 const within = (path: string, dir: string): boolean => dir === "." || path === dir || path.startsWith(`${dir}/`);
 
+/** Schemas that tests set up for themselves describe no database of their own. */
+const FIXTURE = /(?:^|\/)(?:tests?|__tests__|fixtures|testdata)(?:\/|$)/;
+
 const natural = new Intl.Collator("en", { numeric: true });
 
 function undeclared(view: UnifiedReadView): BrokenContract[] {
@@ -82,7 +85,7 @@ export function findBrokenContracts(view: UnifiedReadView): BrokenContract[] {
     const parent = contractUri.slice(0, contractUri.lastIndexOf("."));
     // The same goes for the holder of a member: two databases may each have an `events` table.
     const elsewhere = [...states, ...(events.get(parent) ?? [])].some(
-      (e) => !e.removed && !within(directoryOf(e.history), home) && !within(home, directoryOf(e.history)),
+      (e) => !e.removed && !FIXTURE.test(directoryOf(e.history)) && !within(directoryOf(e.history), home) && !within(home, directoryOf(e.history)),
     );
     // A clean-up script can drop things it never made, for installations this code does not describe.
     const madeHere = (uri: string): boolean => events.get(uri)?.some((e) => !e.removed && e.history === removal.history) === true;

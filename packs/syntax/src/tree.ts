@@ -64,9 +64,38 @@ export async function loadGrammars(...grammars: Grammar[]): Promise<void> {
   );
 }
 
-function copyNode(cursor: TreeCursor): Syn {
+/** Operands a chain such as `a + b + c` may nest before it is kept as one flat node. */
+const MAX_CHAIN = 64;
+const chains = new WeakMap<Syn, number>();
+
+/**
+ * Generated code joins thousands of strings with `+`, one nested in the next, which would overflow
+ * the stack of whoever walks them. Such a chain becomes one node with every operand as a child.
+ */
+function flatten(node: Syn): void {
+  const left = node.kids[0];
+  if (!/^binary_(?:expression|operator)$/.test(node.type) || left?.type !== node.type) return;
+  const length = (chains.get(left) ?? 1) + 1;
+  chains.set(node, length);
+  if (length < MAX_CHAIN) return;
+  if (length === MAX_CHAIN) {
+    const operands: Syn[] = [];
+    let n: Syn | undefined = node;
+    while (n?.type === node.type) {
+      operands.push(...n.kids.slice(1).reverse());
+      n = n.kids[0];
+    }
+    if (n !== undefined) operands.push(n);
+    node.kids = operands.reverse();
+  } else {
+    left.kids.push(...node.kids.slice(1));
+    node.kids = left.kids;
+  }
+}
+
+function readNode(cursor: TreeCursor): Syn {
   const pos = cursor.startPosition;
-  const node: Syn = {
+  return {
     type: cursor.nodeType,
     field: cursor.currentFieldName,
     start: cursor.startIndex,
@@ -76,13 +105,27 @@ function copyNode(cursor: TreeCursor): Syn {
     endLine: cursor.endPosition.row + 1,
     kids: [],
   };
-  if (cursor.gotoFirstChild()) {
-    do {
-      if (cursor.nodeIsNamed && !cursor.nodeType.endsWith("comment")) node.kids.push(copyNode(cursor));
-    } while (cursor.gotoNextSibling());
-    cursor.gotoParent();
+}
+
+/** Copies the named nodes without recursion, since a tree can be deeper than the stack. */
+function copyTree(cursor: TreeCursor): Syn {
+  const root = readNode(cursor);
+  const parents: Syn[] = [];
+  let kept: Syn | undefined = root;
+  for (;;) {
+    if (kept !== undefined && cursor.gotoFirstChild()) parents.push(kept);
+    else {
+      for (;;) {
+        if (kept !== undefined) flatten(kept);
+        if (parents.length === 0) return root;
+        if (cursor.gotoNextSibling()) break;
+        cursor.gotoParent();
+        kept = parents.pop();
+      }
+    }
+    kept = cursor.nodeIsNamed && !cursor.nodeType.endsWith("comment") ? readNode(cursor) : undefined;
+    if (kept !== undefined) parents.at(-1)?.kids.push(kept);
   }
-  return node;
 }
 
 /** Call `loadGrammars` first. */
@@ -94,7 +137,7 @@ export function parseSource(grammar: Grammar, relativePath: string, text: string
   try {
     const cursor = tree.walk();
     try {
-      return copyNode(cursor);
+      return copyTree(cursor);
     } finally {
       cursor.delete();
     }

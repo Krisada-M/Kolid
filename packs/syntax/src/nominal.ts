@@ -86,7 +86,7 @@ export interface Language {
   separator: string;
 }
 
-const MAX_DEPTH = 24;
+const MAX_DEPTH = 40;
 
 export class NominalResolver {
   private depth = 0;
@@ -99,9 +99,15 @@ export class NominalResolver {
     try {
       return run();
     } finally {
-      this.depth--;
+      if (--this.depth === 0) this.known.clear();
     }
   }
+
+  /**
+   * Types found while answering one question. A call asks for its receiver both to find the method and
+   * to know what a built-in returns, which would double the work at every link of a chain.
+   */
+  private readonly known = new Map<Expr, Map<Env, Type | undefined>>();
 
   /** The module, type, function or value an expression names. */
   entity(e: Expr, env: Env): Entity | undefined {
@@ -197,6 +203,17 @@ export class NominalResolver {
 
   typeOf(e: Expr | undefined, env: Env): Type | undefined {
     if (e === undefined) return undefined;
+    return this.guard(() => {
+      const seen = this.known.get(e);
+      if (seen?.has(env) === true) return seen.get(env);
+      const type = this.find(e, env);
+      const now = this.known.get(e) ?? new Map<Env, Type | undefined>();
+      this.known.set(e, now.set(env, type));
+      return type;
+    });
+  }
+
+  private find(e: Expr, env: Env): Type | undefined {
     return this.guard(() => {
       switch (e.k) {
         case "typed":

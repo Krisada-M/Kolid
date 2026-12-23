@@ -243,3 +243,9 @@ test("Go links calls through packages, embedding, results, ranges and shadowing"
   assert.deepEqual(await goLinks(t, files, "store/store.go", "dispatches"), ["Closer.Close -> store/store.go#Base.Close", "Closer.Close -> store/store.go#Base.Close"]);
   assert.deepEqual(await goLinks(t, files, "main.go", "imports"), ["file -> store"]);
 });
+
+test("Go survives a generated file that joins thousands of strings", async (t) => {
+  const joined = Array.from({ length: 9000 }, (_, i) => `"part ${i}"`).join(" + ");
+  const links = await goLinks(t, { "go.mod": "module x.dev/a\n", "docs.go": `package a\nfunc part() string { return "" }\nvar doc = part() + ${joined} + part()\n` }, "docs.go");
+  assert.deepEqual(links, ["doc -> docs.go#part", "doc -> docs.go#part"]);
+});
