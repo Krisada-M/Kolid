@@ -51,6 +51,8 @@ end
 
 ## 3. Wiring into `agy` (Google Antigravity)
 
+`kolid setup agy` installs skills and MCP globally. For the optional native hooks and CLI status line, follow the [Antigravity quick start](../README.md#google-antigravity-agy). The native plugin is separate from `kolid setup`.
+
 ### Copy / Symlink Skills (Project `.agents/skills/` or Global `~/.gemini/config/skills/`)
 ```fish
 # Global (shared across Antigravity App & agy CLI)

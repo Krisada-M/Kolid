@@ -27,5 +27,28 @@
   },
   "hooks": {
     "stopMaxRetries": 2
+  },
+  "style": {
+    "preset": "matt-result-clean",
+    "naming": {
+      "files": "kebab-case"
+    },
+    "exports": {
+      "forbidDefaultExport": true,
+      "allowDefaultExportGlobs": [
+        "**/page.*",
+        "**/layout.*",
+        "**/route.*",
+        "**/*.config.*",
+        "extensions/kolid/index.ts"
+      ]
+    },
+    "constraints": {
+      "forbidAny": true,
+      "preferNodeProtocol": true,
+      "noConsoleLog": true,
+      "maxFileLines": 500,
+      "allowAnyInTests": true
+    }
   }
 }

@@ -130,6 +130,29 @@ kolid style check --ratchet
 An unsafe or invalid `kolid.json` makes `kolid check` and `kolid style` exit `2`; blocking findings exit `1`.
 
 ### 4. ติดตั้ง Skills & MCP เข้า `omp` และ `agy`
+
+ติดตั้ง `agy` แบบ global พร้อม hooks (Antigravity CLI 1.5.22 หรือ App 2.38.0 ขึ้นไป):
+
+```bash
+kolid setup agy
+# รันสองบรรทัดนี้จาก checkout ของ Kolid
+agy plugin validate --strict ./integrations/agy
+agy plugin install ./integrations/agy
+```
+
+เปิด `agy` ใหม่แล้วใช้ `/hooks` ดู hooks ที่โหลด Plugin ตรวจเฉพาะ Git workspace ปัจจุบันที่มี `kolid.json` เป็นไฟล์ปกติที่ root ถ้าตั้ง `style` ไว้ จะเตือนเฉพาะไฟล์ที่แก้โดยไม่เปลี่ยน baseline ส่วน Stop ขอให้ agent ทำต่อได้ไม่เกินหนึ่งครั้งเมื่อ ratchet หรือ proof ที่ตั้งไว้ไม่ผ่าน โดยไม่รัน checker ที่ repo กำหนดเอง
+
+เปิดแถบสถานะเสริมใน `agy` CLI:
+
+```text
+/statusline node "$HOME/.gemini/config/plugins/kolid-workspace/scripts/adapter.mjs" status
+```
+
+คำสั่งนี้ตั้ง custom status line ใหม่ ถ้ามีคำสั่งเดิมอยู่ ให้เก็บไว้เว้นแต่ต้องการเปลี่ยน หากต้องการแสดงแถบเดิมของ `agy` ควบคู่กัน ให้ตั้ง `"stack_with_default": true` ใน `statusLine` ของ `~/.gemini/antigravity-cli/settings.json`
+
+แต่ละ repo ยังต้องรัน `kolid init` และ `kolid index` ตามปกติ ใช้ `kolid style init` เมื่อต้องการเปิดตรวจ style
+
+คำสั่งสำหรับติดตั้งเฉพาะ Skills และ MCP:
 ```bash
 kolid setup omp              # ~/.omp/agent/skills/kolid* + ~/.omp/agent/mcp.json
 kolid setup agy              # ~/.gemini/config/skills/kolid* + ~/.gemini/config/mcp_config.json

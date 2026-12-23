@@ -1,0 +1,13 @@
+{
+  "kolid-workspace-checks": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [{ "command": "node ./scripts/adapter.mjs style", "timeout": 6 }]
+      }
+    ],
+    "Stop": [
+      { "command": "node ./scripts/adapter.mjs stop", "timeout": 10 }
+    ]
+  }
+}

@@ -32,9 +32,36 @@ kolid setup claude --project     # or codex, cursor: MCP, skills and the Stop ho
 kolid index
 ```
 
-Codex asks you to trust new hooks: open `/hooks` once. For `omp` and `agy`, use `kolid setup omp|agy`.
+Codex asks you to trust new hooks: open `/hooks` once. For Omp, use `kolid setup omp`.
 
 Upgrading? Run `kolid index` once. `kolid status` tells you when an index is outdated.
+
+### Google Antigravity (`agy`)
+
+Install the five skills and MCP tools once for your user:
+
+```bash
+kolid setup agy
+```
+
+For automatic checks, use Antigravity CLI 1.5.22 or App 2.38.0 or newer. Install the optional native plugin from a Kolid checkout:
+
+```bash
+agy plugin validate --strict ./integrations/agy
+agy plugin install ./integrations/agy
+```
+
+Open `/hooks` in a new `agy` session. The plugin checks the current Git workspace only, and only if it has a regular `kolid.json` at its root. If `style` is configured, it reports findings on the edited file without changing the baseline. The Stop hook asks the agent to continue at most once if the ratchet or configured proof check fails. It does not run repository-supplied checkers.
+
+For an optional CLI footer, enter this in `agy`:
+
+```text
+/statusline node "$HOME/.gemini/config/plugins/kolid-workspace/scripts/adapter.mjs" status
+```
+
+This sets a custom status line. Keep an existing custom command unless you intend to replace it. To keep the built-in line too, set `"stack_with_default": true` in the `statusLine` block of `~/.gemini/antigravity-cli/settings.json`.
+
+Run `kolid init` and `kolid index` in each project as needed. Run `kolid style init` if you want style checks. For project-only Skills and MCP, use `kolid setup agy --project` instead of the global setup.
 
 ## The three gates
 

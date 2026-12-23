@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "kolid-workspace",
+  "displayName": "Kolid Workspace",
+  "version": "0.2.1",
+  "description": "Kolid style and Stop checks for Antigravity Git workspaces.",
+  "license": "MIT",
+  "repository": "https://github.com/Krisada-M/Kolid"
+}
