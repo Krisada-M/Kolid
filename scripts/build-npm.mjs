@@ -27,6 +27,8 @@ const WORKSPACE_ALIASES = new Map([
   ["@kolid/pack-json", "packs/json/src/index.ts"],
   ["@kolid/pack-rust", "packs/rust/src/index.ts"],
   ["@kolid/pack-go", "packs/go/src/index.ts"],
+  ["@kolid/pack-python", "packs/python/src/index.ts"],
+  ["@kolid/syntax", "packs/syntax/src/index.ts"],
 ]);
 
 /** @type {import("esbuild").Plugin} */
@@ -93,11 +95,14 @@ for (const [pkg, file] of [
   ["web-tree-sitter", "web-tree-sitter.wasm"],
   ["tree-sitter-typescript", "tree-sitter-typescript.wasm"],
   ["tree-sitter-typescript", "tree-sitter-tsx.wasm"],
+  ["tree-sitter-python", "tree-sitter-python.wasm"],
+  ["tree-sitter-go", "tree-sitter-go.wasm"],
+  ["tree-sitter-rust", "tree-sitter-rust.wasm"],
 ]) {
   copyFileSync(requireFromRoot.resolve(`${pkg}/${file}`), path.join(OUT_DIR, "wasm", file));
 }
 
-for (const pkg of ["web-tree-sitter", "tree-sitter-typescript"]) {
+for (const pkg of ["web-tree-sitter", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-go", "tree-sitter-rust"]) {
   const license = path.join(REPO_ROOT, "node_modules", pkg, "LICENSE");
   copyFileSync(license, path.join(OUT_DIR, "wasm", `${pkg}.LICENSE`));
 }

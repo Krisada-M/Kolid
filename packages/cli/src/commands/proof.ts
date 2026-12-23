@@ -9,7 +9,7 @@ import { withCurrentGraph } from "./gate-graph.js";
 import type { ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { changedRanges, evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
 
-const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/tests/*.rs"];
+const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/*.rs"];
 /** Files per invocation, to stay below the platform's command-line limit. */
 const FILES_PER_RUN = 200;
 

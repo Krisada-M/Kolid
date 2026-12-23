@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import type { RepoFiles } from "@kolid/kernel/graph-types";
-import { diskFiles, repoPath } from "./repo-files.js";
+import { diskFiles, repoPath } from "@kolid/syntax";
 
 export interface WorkspacePackageEntry {
   name: string;

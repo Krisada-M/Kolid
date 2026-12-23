@@ -35,12 +35,12 @@
   },
   "packageManager": "pnpm@12.10.1",
   "scripts": {
-    "build": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packs/go packages/cli && node -e \"import('node:fs').then(f=>f.chmodSync('packages/cli/dist/bin.js',0o755))\"",
+    "build": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/syntax packs/ts packs/sql packs/json packs/rust packs/go packs/python packages/cli && node -e \"import('node:fs').then(f=>f.chmodSync('packages/cli/dist/bin.js',0o755))\"",
     "build:npm": "node scripts/build-npm.mjs",
     "prepare": "node scripts/build-npm.mjs",
     "prepublishOnly": "pnpm run build && pnpm typecheck && pnpm test:invariants && pnpm build:npm",
     "pack:npm": "npm run build:npm && npm pack",
-    "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/ts packs/sql packs/json packs/rust packs/go packages/cli && tsc -p tsconfig.tests.json --noEmit",
+    "typecheck": "tsc -b packages/kernel packages/sarif packages/store packages/ingest packages/analyze packages/harness packages/mcp packs/syntax packs/ts packs/sql packs/json packs/rust packs/go packs/python packages/cli && tsc -p tsconfig.tests.json --noEmit",
     "test": "pnpm run build && node --test \"tests/*.test.ts\" \"packages/*/test/*.test.ts\" && pnpm build:npm && node --test tests/pre-tool-hook.bench.ts",
     "test:invariants": "pnpm run build && node --test tests/lazy-engine.test.ts tests/microkernel-boundary.test.ts",
     "kolid": "node packages/cli/dist/bin.js"
@@ -48,6 +48,9 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "esbuild": "^0.28.2",
+    "tree-sitter-go": "0.25.0",
+    "tree-sitter-python": "0.25.0",
+    "tree-sitter-rust": "0.24.0",
     "tree-sitter-typescript": "0.23.2",
     "typescript": "^5.8.0",
     "web-tree-sitter": "0.27.3"

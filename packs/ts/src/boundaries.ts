@@ -1,5 +1,5 @@
 import type { CanonicalEdge } from "@kolid/kernel/graph-types";
-import { kid, type Syn } from "./syntax.js";
+import { kid, type Syn } from "@kolid/syntax";
 
 const ENV_OBJECT = /^(?:process\.env|import\.meta\.env|Bun\.env)$/;
 const CLIENT = /^(?:axios|ky|got|superagent)$/;

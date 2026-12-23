@@ -99,6 +99,16 @@ async function createDomainRegistry(
     },
   });
 
+  register({
+    id: "python",
+    extensions: [".py", ".pyi"],
+    canHandle: (p) => /\.pyi?$/.test(p),
+    load: async () => {
+      const { PythonDomainProvider } = await import("@kolid/pack-python");
+      return new PythonDomainProvider();
+    },
+  });
+
   if (plugins.length) await registerDomainPlugins(registry, cwd, plugins);
   return registry;
 }

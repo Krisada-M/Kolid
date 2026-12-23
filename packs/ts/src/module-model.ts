@@ -1,4 +1,4 @@
-import { kid, kidOf, type Syn } from "./syntax.js";
+import { kid, kidOf, type Syn } from "@kolid/syntax";
 
 /** A written type, reduced to its name and type arguments. */
 export interface TypeRef {

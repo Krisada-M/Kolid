@@ -59,6 +59,8 @@ export interface RepoFiles {
   isDirectory(path: string): boolean;
   /** Names of the directories directly under `path`. */
   subdirectories(path: string): string[];
+  /** Names of the files directly under `path`. */
+  filesIn?(path: string): string[];
   read(path: string): string | undefined;
 }
 

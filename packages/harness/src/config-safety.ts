@@ -80,6 +80,7 @@ export interface KolidConfig {
     sql?: boolean;
     json?: boolean;
     go?: boolean;
+    python?: boolean;
   };
   protectedPaths?: string[];
   style?: KolidStyleConfig;
@@ -104,7 +105,7 @@ export interface KolidConfig {
 const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "proof"]);
 const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
-const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go"]);
+const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go", "python"]);
 const SARIF_KEYS = new Set(["baselinePath", "failOnSeverity", "tools"]);
 const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
@@ -531,6 +532,7 @@ export function buildDefaultKolidConfig(): KolidConfig {
       sql: true,
       json: true,
       go: true,
+      python: true,
     },
     protectedPaths: [
       ".env",

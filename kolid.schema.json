@@ -29,7 +29,8 @@
         "rust": { "type": "boolean", "default": true },
         "sql": { "type": "boolean", "default": true },
         "json": { "type": "boolean", "default": true },
-        "go": { "type": "boolean", "default": true }
+        "go": { "type": "boolean", "default": true },
+        "python": { "type": "boolean", "default": true }
       }
     },
     "protectedPaths": {

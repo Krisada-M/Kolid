@@ -24,8 +24,7 @@ import {
   type ModuleModel,
   type TypeRef,
 } from "./module-model.js";
-import { diskFiles } from "./repo-files.js";
-import { kid, kidOf, loadSyntaxEngine, parseSource, type Syn } from "./syntax.js";
+import { diskFiles, kid, kidOf, loadGrammars, parseSource, type Syn } from "@kolid/syntax";
 import { clearTsAliasCache, resolveTsImportPath, tsPathAliasesFor } from "./tsconfig-paths.js";
 import { ELEMENT_CALLBACKS, TypeResolver, type Env, type Local } from "./type-resolver.js";
 import { clearWorkspaceCache } from "./workspace-resolver.js";
@@ -62,7 +61,7 @@ class ModuleSet {
   }
 
   add(file: string, text: string): { root: Syn; model: ModuleModel } {
-    const root = parseSource(file, text);
+    const root = parseSource(/\.[mc]?ts$/.test(file) ? "typescript" : "tsx", file, text);
     const model = readModule(text, root);
     this.models.set(file, model);
     return { root, model };
@@ -127,7 +126,7 @@ export class TsDomainProvider implements DomainProvider {
   }
 
   async extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> {
-    await loadSyntaxEngine();
+    await loadGrammars("typescript", "tsx");
     const files = ctx.files ?? diskFiles(ctx.repoRoot);
     let modules = this.sets.get(files);
     if (modules === undefined) this.sets.set(files, (modules = new ModuleSet(ctx.repoRoot, files)));

@@ -76,8 +76,13 @@ export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): Re
   const oids = new Map(blobs.map((blob) => [blob.path, blob.oid]));
   /** Directory path -> names of its subdirectories. */
   const directories = new Map<string, Set<string>>([["", new Set()]]);
+  const listings = new Map<string, string[]>();
   for (const { path } of blobs) {
-    const parts = path.split("/").slice(0, -1);
+    const parts = path.split("/");
+    const file = parts.pop() as string;
+    const listing = listings.get(parts.join("/"));
+    if (listing === undefined) listings.set(parts.join("/"), [file]);
+    else listing.push(file);
     let parent = "";
     for (const name of parts) {
       directories.get(parent)!.add(name);
@@ -117,6 +122,7 @@ export function commitFiles(repoRoot: string, blobs: readonly GitTreeBlob[]): Re
     isFile: (path) => oids.has(path),
     isDirectory: (path) => directories.has(path),
     subdirectories: (path) => [...(directories.get(path) ?? [])],
+    filesIn: (path) => listings.get(path) ?? [],
     read(path) {
       const oid = oids.get(path);
       if (oid === undefined) return undefined;

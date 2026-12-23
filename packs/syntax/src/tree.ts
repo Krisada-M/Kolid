@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import type { Language, Parser, TreeCursor } from "web-tree-sitter";
+import type { Parser, TreeCursor } from "web-tree-sitter";
 
 /** Plain copy of a named syntax node, so no WASM memory outlives `parseSource`. */
 export interface Syn {
@@ -16,10 +16,20 @@ export interface Syn {
   kids: Syn[];
 }
 
-type Dialect = "typescript" | "tsx";
+export type Grammar = "typescript" | "tsx" | "python" | "go" | "rust";
+
+const PACKAGES: Record<Grammar, string> = {
+  typescript: "tree-sitter-typescript",
+  tsx: "tree-sitter-typescript",
+  python: "tree-sitter-python",
+  go: "tree-sitter-go",
+  rust: "tree-sitter-rust",
+};
 
 const require = createRequire(import.meta.url);
-let engine: Promise<Record<Dialect, Parser>> | undefined;
+const loading = new Map<Grammar, Promise<void>>();
+const parsers = new Map<Grammar, Parser>();
+let library: Promise<typeof import("web-tree-sitter")> | undefined;
 
 /** The npm bundle ships grammars in `dist/npm/wasm`; a source checkout reads devDependencies. */
 function wasmPath(name: string, module: string): string {
@@ -30,22 +40,29 @@ function wasmPath(name: string, module: string): string {
   return require.resolve(`${module}/${name}`);
 }
 
-async function startEngine(): Promise<Record<Dialect, Parser>> {
+async function loadLibrary(): Promise<typeof import("web-tree-sitter")> {
   const lib = await import("web-tree-sitter");
   await lib.Parser.init({ locateFile: (name: string) => wasmPath(name, "web-tree-sitter") });
-  const make = async (dialect: Dialect): Promise<Parser> => {
-    const language: Language = await lib.Language.load(wasmPath(`tree-sitter-${dialect}.wasm`, "tree-sitter-typescript"));
-    return new lib.Parser().setLanguage(language);
-  };
-  return { typescript: await make("typescript"), tsx: await make("tsx") };
+  return lib;
 }
 
-export async function loadSyntaxEngine(): Promise<void> {
-  engine ??= startEngine();
-  parsers = await engine;
+/** Loads only what is asked for, once. */
+export async function loadGrammars(...grammars: Grammar[]): Promise<void> {
+  library ??= loadLibrary();
+  const lib = await library;
+  await Promise.all(
+    grammars.map((grammar) => {
+      let started = loading.get(grammar);
+      if (started === undefined) {
+        started = lib.Language.load(wasmPath(`tree-sitter-${grammar}.wasm`, PACKAGES[grammar])).then((language) => {
+          parsers.set(grammar, new lib.Parser().setLanguage(language));
+        });
+        loading.set(grammar, started);
+      }
+      return started;
+    }),
+  );
 }
-
-let parsers: Record<Dialect, Parser> | undefined;
 
 function copyNode(cursor: TreeCursor): Syn {
   const pos = cursor.startPosition;
@@ -61,17 +78,17 @@ function copyNode(cursor: TreeCursor): Syn {
   };
   if (cursor.gotoFirstChild()) {
     do {
-      if (cursor.nodeIsNamed && cursor.nodeType !== "comment") node.kids.push(copyNode(cursor));
+      if (cursor.nodeIsNamed && !cursor.nodeType.endsWith("comment")) node.kids.push(copyNode(cursor));
     } while (cursor.gotoNextSibling());
     cursor.gotoParent();
   }
   return node;
 }
 
-/** Call `loadSyntaxEngine` first. */
-export function parseSource(relativePath: string, text: string): Syn {
-  if (parsers === undefined) throw new Error("TypeScript grammar is not loaded");
-  const parser = /\.[mc]?ts$/.test(relativePath) ? parsers.typescript : parsers.tsx;
+/** Call `loadGrammars` first. */
+export function parseSource(grammar: Grammar, relativePath: string, text: string): Syn {
+  const parser = parsers.get(grammar);
+  if (parser === undefined) throw new Error(`The ${grammar} grammar is not loaded`);
   const tree = parser.parse(text);
   if (tree === null) throw new Error(`Could not parse ${relativePath}`);
   try {
