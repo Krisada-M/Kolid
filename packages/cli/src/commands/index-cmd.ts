@@ -16,7 +16,7 @@ import { formatCoverageLines } from "@kolid/mcp";
 import { resolveSafeRepoModulePath } from "@kolid/kernel";
 import { LazyDomainRegistry, registerDomainPlugins, type LazyProviderRegistration } from "@kolid/ingest";
 // Plain constant (no parser/WASM): coverage metadata must name excluded files without loading the provider.
-import { EXCLUDED_LOCKFILES } from "@kolid/pack-json";
+import { ENV_TEMPLATES, EXCLUDED_LOCKFILES, isEnvTemplate, isOpenApiYaml } from "@kolid/pack-json";
 import { readKolidConfig, type KolidConfig, type KolidPluginConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { createIndexProgressRenderer } from "./progress.js";
@@ -67,8 +67,9 @@ async function createDomainRegistry(
   register({
     id: "json",
     extensions: [".json"],
+    fileNames: ENV_TEMPLATES,
     excludedFileNames: EXCLUDED_LOCKFILES,
-    canHandle: (p) => p.endsWith(".json"),
+    canHandle: (p) => p.endsWith(".json") || isEnvTemplate(p) || isOpenApiYaml(p),
     load: async () => {
       const { JsonDomainProvider } = await import("@kolid/pack-json");
       return new JsonDomainProvider(config?.cache?.maxJsonBytes);

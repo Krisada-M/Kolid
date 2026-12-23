@@ -73,7 +73,7 @@ export class RustDomainProvider implements DomainProvider {
     const structRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([a-zA-Z_][\w]*)/;
     const traitRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+([a-zA-Z_][\w]*)/;
     const implForRe = /^\s*impl(?:<[^>]+>)?\s+([a-zA-Z_][\w:]*)\s+for\s+([a-zA-Z_][\w]*)/;
-    const envVarRe = /env::var\s*\(\s*"([^"]+)"\s*\)/;
+    const envVarRe = /env::var\s*\(\s*"([^"]+)"\s*\)(\s*\.\s*(?:unwrap|expect)\s*\()?/;
 
     let currentFnUri = `file://${ctx.relativePath}`;
     const owners: string[] = [];
@@ -137,7 +137,7 @@ export class RustDomainProvider implements DomainProvider {
         edges.push({
           sourceUri: currentFnUri,
           targetUri: `env://${envMatch[1]}`,
-          kind: "reads_env",
+          kind: envMatch[2] === undefined ? "reads_env_optional" : "reads_env",
           line: lineNo,
           provenance: "cross_boundary_exact",
           confidence: 0.95,

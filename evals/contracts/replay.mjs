@@ -2,22 +2,26 @@
 /**
  * Replays real migrations through the Contract Gate.
  *
- *   node evals/contracts/replay.mjs <clone> <list>      list: lines of "<commit>\t<migration path>"
+ *   node evals/contracts/replay.mjs <clone> <list> [pattern]
+ *
+ * list: lines of "<commit>\t<path>". pattern: the files that hold the contracts, migrations by default.
  *
  * Each commit is checked twice:
  *   whole   the commit as merged. It passed review and CI, so a block is presumed wrong until read.
- *   alone   only its .sql migrations on top of the parent. Code the commit had to change should block.
+ *   alone   only its contract files on top of the parent. Code the commit had to change should block.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";
 import { findBrokenContracts } from "../../packages/analyze/dist/index.js";
 import { GoDomainProvider } from "../../packs/go/dist/index.js";
+import { JsonDomainProvider } from "../../packs/json/dist/index.js";
 import { RustDomainProvider } from "../../packs/rust/dist/index.js";
 import { SqlDomainProvider } from "../../packs/sql/dist/index.js";
 import { TsDomainProvider } from "../../packs/ts/dist/index.js";
 
-const [repo, listFile] = process.argv.slice(2);
+const [repo, listFile, pattern = "migrat.*\\.sql$"] = process.argv.slice(2);
+const holdsContracts = new RegExp(pattern, "i");
 if (listFile === undefined) {
   console.error("usage: replay.mjs <clone> <list>");
   process.exit(1);
@@ -41,10 +45,10 @@ cat.stdout.on("data", (chunk) => {
 });
 const blob = (oid) => new Promise((done) => { waiting.push(done); cat.stdin.write(`${oid}\n`); });
 
-const providers = [new GoDomainProvider(), new RustDomainProvider(), new SqlDomainProvider(), new TsDomainProvider()];
+const providers = [new GoDomainProvider(), new JsonDomainProvider(), new RustDomainProvider(), new SqlDomainProvider(), new TsDomainProvider()];
 const nothing = { isFile: () => false, isDirectory: () => false, subdirectories: () => [], read: () => undefined };
 const cache = new Map();
-const MAYBE_SQL = /\b(select|insert|update|delete|table!|(pg|mysql|sqlite)Table)/i;
+const MAYBE_SQL = /\b(select|insert|update|delete|table!|(pg|mysql|sqlite)Table|env|fetch|axios)/i;
 
 async function edgesOf(path, oid) {
   const provider = providers.find((p) => p.canHandle(path));
@@ -53,9 +57,9 @@ async function edgesOf(path, oid) {
   if (!cache.has(key)) {
     const text = await blob(oid);
     let edges = [];
-    if (text.length < 2_000_000 && (provider.id === "sql" || MAYBE_SQL.test(text))) {
+    if (text.length < 2_000_000 && (provider.id === "sql" || provider.id === "json" || MAYBE_SQL.test(text))) {
       const out = await provider.extract({ repoRoot: "/", relativePath: path, sourceText: text, sizeBytes: text.length, files: nothing });
-      edges = out.edges.filter((e) => e.targetUri.startsWith("sql://table/")).map((e) => ({ ...e, filePath: path }));
+      edges = out.edges.filter((e) => /^(sql:\/\/table|env:|endpoint:|config:)/.test(e.targetUri)).map((e) => ({ ...e, filePath: path }));
     }
     cache.set(key, edges);
   }
@@ -79,7 +83,10 @@ async function gate(files, base) {
       (byKind.get(e.kind) ?? byKind.set(e.kind, []).get(e.kind)).push(e);
     }
   }
+  const gone = [];
+  for (const path of changed) if (base.has(path)) gone.push(...(await edgesOf(path, base.get(path))));
   return findBrokenContracts({
+    getReplacedEdgesByKind: (kind) => gone.filter((e) => e.kind === kind),
     getDeltaChanges: () => changed.map((filePath) => ({ filePath })),
     getAllEdgesByKind: (kind) => byKind.get(kind) ?? [],
     getIncomingEdges: (uri) => byTarget.get(uri) ?? [],
@@ -94,7 +101,7 @@ for await (const line of createInterface({ input: (await import("node:stream")).
   const after = tree(commit);
   const whole = (await gate(after, parent)).filter((b) => b.certain);
   const onlySql = new Map(parent);
-  for (const [p, oid] of after) if (/migrat.*\.sql$/i.test(p) && parent.get(p) !== oid) onlySql.set(p, oid);
+  for (const [p, oid] of after) if (holdsContracts.test(p) && parent.get(p) !== oid) onlySql.set(p, oid);
   const alone = (await gate(onlySql, parent)).filter((b) => b.certain);
   const touched = (b) => after.get(b.user.filePath) !== parent.get(b.user.filePath);
 
@@ -104,7 +111,7 @@ for await (const line of createInterface({ input: (await import("node:stream")).
   total.aloneSites += alone.length;
   total.aloneConfirmed += alone.filter(touched).length;
   for (const b of whole.slice(0, 5)) {
-    console.log(`BLOCK ${commit.slice(0, 10)} ${b.user.filePath}:${b.user.line} uses ${b.contractUri.slice(12)}, removed at ${b.removedAt.filePath}:${b.removedAt.line}`);
+    console.log(`BLOCK ${commit.slice(0, 10)} ${b.user.filePath}:${b.user.line} uses ${b.contractUri}, removed at ${b.removedAt.filePath}:${b.removedAt.line}`);
   }
 }
 cat.stdin.end();

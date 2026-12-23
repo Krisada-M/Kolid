@@ -10,6 +10,7 @@ import type {
 } from "@kolid/kernel/graph-types";
 import { mappedTableEdges } from "@kolid/pack-sql/orm";
 import { HOLE, looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
+import { boundaryUses } from "./boundaries.js";
 import {
   isFunctionValue,
   patternNames,
@@ -194,6 +195,7 @@ class FileWalk {
     for (const decl of this.model.decls.values()) this.declarationNode(decl);
     for (const n of root.kids) this.topLevel(n);
     this.queries(root, false);
+    this.edges.push(...boundaryUses(this.src, root, (line) => this.ownerAt(line)));
   }
 
   private node(uri: string, name: string, kind: string, n: Syn, confidence = 0.95): void {

@@ -7,6 +7,16 @@ import type {
   ExtractedFileResult,
   ObjectMemberInput,
 } from "@kolid/kernel/graph-types";
+import {
+  configKeyEdges,
+  endpointEdges,
+  ENV_TEMPLATES,
+  envTemplateEdges,
+  isEnvTemplate,
+  isOpenApiYaml,
+  readOpenApiJson,
+  readOpenApiYaml,
+} from "./settings.js";
 
 /** Generated lockfiles: skipped by the provider and reported as non-code by coverage. */
 export const EXCLUDED_LOCKFILES = [
@@ -42,6 +52,7 @@ function flattenMembers(
 export class JsonDomainProvider implements DomainProvider {
   readonly id = "json";
   readonly extensions = [".json"] as const;
+  readonly fileNames = ENV_TEMPLATES;
   readonly excludedFileNames = EXCLUDED_LOCKFILES;
   readonly maxFileBytes: number;
 
@@ -50,6 +61,7 @@ export class JsonDomainProvider implements DomainProvider {
   }
 
   canHandle(relativePath: string): boolean {
+    if (isEnvTemplate(relativePath) || isOpenApiYaml(relativePath)) return true;
     if (!relativePath.endsWith(".json")) return false;
     return !IGNORED_LOCKFILES.has(basename(relativePath));
   }
@@ -62,6 +74,20 @@ export class JsonDomainProvider implements DomainProvider {
         parseStatus: "ok",
         nodes: [],
         edges: [],
+        unresolvedRefs: [],
+        objectMembers: [],
+      };
+    }
+
+    const text = ctx.sourceText.replaceAll("\r\n", "\n");
+    if (!ctx.relativePath.endsWith(".json")) {
+      const yaml = isEnvTemplate(ctx.relativePath) ? undefined : readOpenApiYaml(text);
+      return {
+        relativePath: ctx.relativePath,
+        domainId: this.id,
+        parseStatus: "ok",
+        nodes: [],
+        edges: yaml === undefined ? envTemplateEdges(ctx.relativePath, text) : endpointEdges(ctx.relativePath, yaml.endpoints, yaml.servers),
         unresolvedRefs: [],
         objectMembers: [],
       };
@@ -91,8 +117,12 @@ export class JsonDomainProvider implements DomainProvider {
     if (typeof parsed === "object" && parsed !== null) {
       const obj = parsed as Record<string, unknown>;
 
+      edges.push(...configKeyEdges(ctx.relativePath, parsed));
+
       // OpenAPI JSON contract extraction
       if (typeof obj["openapi"] === "string" && typeof obj["paths"] === "object" && obj["paths"] !== null) {
+        const { endpoints, servers } = readOpenApiJson(obj, text);
+        edges.push(...endpointEdges(ctx.relativePath, endpoints, servers));
         for (const [routePath, methods] of Object.entries(obj["paths"] as Record<string, unknown>)) {
           if (typeof methods === "object" && methods !== null) {
             for (const method of Object.keys(methods as Record<string, unknown>)) {

@@ -258,7 +258,7 @@ export class GoDomainProvider implements DomainProvider {
         const key = tokens[i + 4];
         const end = tokens[i + 5]?.text === "," ? i + 6 : i + 5;
         if (key?.value !== undefined && tokens[end]?.text === ")") edges.push({
-          sourceUri, targetUri: `env://${key.value}`, kind: "reads_env",
+          sourceUri, targetUri: `env://${key.value}`, kind: "reads_env_optional",
           line: token.line, provenance: "cross_boundary_exact", confidence: 0.95,
         });
         continue;
