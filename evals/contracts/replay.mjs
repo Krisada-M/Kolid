@@ -44,7 +44,7 @@ const blob = (oid) => new Promise((done) => { waiting.push(done); cat.stdin.writ
 const providers = [new GoDomainProvider(), new RustDomainProvider(), new SqlDomainProvider(), new TsDomainProvider()];
 const nothing = { isFile: () => false, isDirectory: () => false, subdirectories: () => [], read: () => undefined };
 const cache = new Map();
-const MAYBE_SQL = /\b(select|insert|update|delete)\b/i;
+const MAYBE_SQL = /\b(select|insert|update|delete|table!|(pg|mysql|sqlite)Table)/i;
 
 async function edgesOf(path, oid) {
   const provider = providers.find((p) => p.canHandle(path));

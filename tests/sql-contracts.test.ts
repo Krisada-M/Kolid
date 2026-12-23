@@ -109,6 +109,50 @@ describe("Contract Gate", () => {
     assert.doesNotMatch(diff, /#dynamic|#refunds|#count/);
   });
 
+  it("blocks an ORM schema that still lists a dropped column", (t) => {
+    const r = repo(t);
+    r.write("prisma/schema.prisma", [
+      "model Invoice {",
+      "  id     String   @id",
+      '  total  Int?     @map("amount") // amount in cents',
+      "  state  State",
+      "  refund Refund[]",
+      '  @@map("invoices")',
+      "}",
+      "enum State {",
+      "  OPEN",
+      "}",
+    ].join("\n"));
+    r.write("src/schema.ts", [
+      'import { pgTable, uuid, integer } from "drizzle-orm/pg-core";',
+      'export const invoices = pgTable("invoices", {',
+      '  id: uuid("id").primaryKey(),',
+      '  total: integer("amount").notNull().default(0),',
+      "});",
+      'export const byCallback = pgTable("invoices", (t) => ({ amount: t.integer() }));',
+    ].join("\n"));
+    r.write("rust/src/schema.rs", "diesel::table! {\n    use diesel::sql_types::*;\n    invoices (id) {\n        id -> Uuid,\n        #[sql_name = \"amount\"]\n        total -> Nullable<Int4>,\n    }\n}\n");
+    assert.deepEqual(r.blocked(), []);
+    r.write("migrations/002_drop.sql", "ALTER TABLE invoices DROP COLUMN amount;\n");
+    const orm = r.blocked().filter((b) => /schema/.test(b ?? ""));
+    assert.deepEqual(orm, ["prisma/schema.prisma:3", "rust/src/schema.rs:6", "src/schema.ts:4", "src/schema.ts:6"]);
+  });
+
+  it("only warns about a Drizzle column whose database name is not written down", (t) => {
+    const r = repo(t);
+    r.write("migrations/002_more.sql", "ALTER TABLE invoices ADD COLUMN paid_at date;\nALTER TABLE invoices DROP COLUMN paid_at;\n");
+    r.write("src/schema.ts", 'export const invoices = pgTable("invoices", { paidAt: date() });\n');
+    assert.deepEqual(r.blocked(), []);
+    assert.match(r.kolid("diff").stdout, /UNKNOWN src\/schema\.ts:1/);
+  });
+
+  it("keeps histories in directories such as v2_migrations apart", (t) => {
+    const r = repo(t);
+    r.write("v2_migrations/001/up.sql", "ALTER TABLE invoices ADD COLUMN amount text;\n");
+    r.write("migrations/002_drop.sql", "ALTER TABLE invoices DROP COLUMN amount;\n");
+    assert.deepEqual(r.blocked(), []);
+  });
+
   it("treats a rename as a removal and accepts work that updates every query", (t) => {
     const r = repo(t);
     r.write("migrations/002_rename.sql", "ALTER TABLE invoices RENAME COLUMN amount TO cents;\n");

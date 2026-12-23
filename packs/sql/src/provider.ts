@@ -6,6 +6,7 @@ import type {
   ExtractedFileResult,
 } from "@kolid/kernel/graph-types";
 import { schemaEdges } from "./ddl.js";
+import { mappedTableEdges, prismaTables } from "./orm.js";
 import { queryEdges } from "./query.js";
 
 export interface SqlRlsAuditFinding {
@@ -183,15 +184,37 @@ export function analyzeSqlSource(ctx: DomainExtractContext): SqlAnalysisDetail {
   };
 }
 
+function prismaSchema(ctx: DomainExtractContext): ExtractedFileResult {
+  const tables = prismaTables(ctx.relativePath, ctx.sourceText.replaceAll("\r\n", "\n"));
+  return {
+    relativePath: ctx.relativePath,
+    domainId: "sql",
+    parseStatus: "ok",
+    nodes: tables.map((t) => ({
+      symbolUri: t.sourceUri,
+      name: t.sourceUri.slice(t.sourceUri.indexOf("#") + 1),
+      kind: "orm_model",
+      startLine: t.line,
+      endLine: t.columns.at(-1)?.line ?? t.line,
+      provenance: "ast_syntax",
+      confidence: 1,
+    })),
+    edges: tables.flatMap(mappedTableEdges),
+    unresolvedRefs: [],
+    objectMembers: [],
+  };
+}
+
 export class SqlDomainProvider implements DomainProvider {
   readonly id = "sql";
-  readonly extensions = [".sql"] as const;
+  readonly extensions = [".sql", ".prisma"] as const;
 
   canHandle(relativePath: string): boolean {
-    return relativePath.toLowerCase().endsWith(".sql");
+    return /\.(?:sql|prisma)$/i.test(relativePath);
   }
 
   extract(ctx: DomainExtractContext): ExtractedFileResult {
+    if (/\.prisma$/i.test(ctx.relativePath)) return prismaSchema(ctx);
     return analyzeSqlSource(ctx).extracted;
   }
 }

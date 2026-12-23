@@ -56,8 +56,8 @@ async function createDomainRegistry(
 
   register({
     id: "sql",
-    extensions: [".sql"],
-    canHandle: (p) => p.toLowerCase().endsWith(".sql"),
+    extensions: [".sql", ".prisma"],
+    canHandle: (p) => /\.(?:sql|prisma)$/i.test(p),
     load: async () => {
       const { SqlDomainProvider } = await import("@kolid/pack-sql");
       return new SqlDomainProvider();

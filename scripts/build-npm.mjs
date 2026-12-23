@@ -23,6 +23,7 @@ const WORKSPACE_ALIASES = new Map([
   ["@kolid/pack-ts", "packs/ts/src/index.ts"],
   ["@kolid/pack-sql", "packs/sql/src/index.ts"],
   ["@kolid/pack-sql/query", "packs/sql/src/query.ts"],
+  ["@kolid/pack-sql/orm", "packs/sql/src/orm.ts"],
   ["@kolid/pack-json", "packs/json/src/index.ts"],
   ["@kolid/pack-rust", "packs/rust/src/index.ts"],
   ["@kolid/pack-go", "packs/go/src/index.ts"],

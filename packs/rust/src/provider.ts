@@ -6,6 +6,7 @@ import type {
   DomainProvider,
   ExtractedFileResult,
 } from "@kolid/kernel/graph-types";
+import { dieselTables, mappedTableEdges } from "@kolid/pack-sql/orm";
 import { looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
 
 interface Literal {
@@ -147,6 +148,8 @@ export class RustDomainProvider implements DomainProvider {
     for (const { value, line } of stringLiterals(lines.join("\n"))) {
       if (looksLikeSql(value, false)) edges.push(...queryEdges(value, { sourceUri: owners[line] ?? currentFnUri, line, confidence: 0.95 }));
     }
+
+    edges.push(...dieselTables(lines.join("\n"), (_, line) => owners[line] ?? currentFnUri).flatMap(mappedTableEdges));
 
     return {
       relativePath: ctx.relativePath,
