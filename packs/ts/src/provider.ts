@@ -8,7 +8,9 @@ import type {
   RepoFiles,
   UnresolvedRefInput,
 } from "@kolid/kernel/graph-types";
+import { mappedTableEdges } from "@kolid/pack-sql/orm";
 import { HOLE, looksLikeSql, queryEdges } from "@kolid/pack-sql/query";
+import { boundaryUses } from "./boundaries.js";
 import {
   isFunctionValue,
   patternNames,
@@ -22,8 +24,7 @@ import {
   type ModuleModel,
   type TypeRef,
 } from "./module-model.js";
-import { diskFiles } from "./repo-files.js";
-import { kid, kidOf, loadSyntaxEngine, parseSource, type Syn } from "./syntax.js";
+import { diskFiles, kid, kidOf, loadGrammars, parseSource, type Syn } from "@kolid/syntax";
 import { clearTsAliasCache, resolveTsImportPath, tsPathAliasesFor } from "./tsconfig-paths.js";
 import { ELEMENT_CALLBACKS, TypeResolver, type Env, type Local } from "./type-resolver.js";
 import { clearWorkspaceCache } from "./workspace-resolver.js";
@@ -60,7 +61,7 @@ class ModuleSet {
   }
 
   add(file: string, text: string): { root: Syn; model: ModuleModel } {
-    const root = parseSource(file, text);
+    const root = parseSource(/\.[mc]?ts$/.test(file) ? "typescript" : "tsx", file, text);
     const model = readModule(text, root);
     this.models.set(file, model);
     return { root, model };
@@ -125,7 +126,7 @@ export class TsDomainProvider implements DomainProvider {
   }
 
   async extract(ctx: DomainExtractContext): Promise<ExtractedFileResult> {
-    await loadSyntaxEngine();
+    await loadGrammars("typescript", "tsx");
     const files = ctx.files ?? diskFiles(ctx.repoRoot);
     let modules = this.sets.get(files);
     if (modules === undefined) this.sets.set(files, (modules = new ModuleSet(ctx.repoRoot, files)));
@@ -192,8 +193,8 @@ class FileWalk {
     this.moduleEdges();
     for (const decl of this.model.decls.values()) this.declarationNode(decl);
     for (const n of root.kids) this.topLevel(n);
-    this.crossBoundary();
     this.queries(root, false);
+    this.edges.push(...boundaryUses(this.src, root, (line) => this.ownerAt(line)));
   }
 
   private node(uri: string, name: string, kind: string, n: Syn, confidence = 0.95): void {
@@ -613,23 +614,33 @@ class FileWalk {
     return best.uri;
   }
 
-  /** Tables declared through Drizzle. */
-  private crossBoundary(): void {
-    this.src.split("\n").forEach((lineText, i) => {
-      const line = i + 1;
-      const push = (table: string, kind: string, confidence: number): void => {
-        this.edges.push({
-          sourceUri: this.ownerAt(line),
-          targetUri: `sql://table/${table}`,
-          kind,
-          line,
-          provenance: "cross_boundary_exact",
-          confidence,
-        });
-      };
-      const drizzle = /\bpgTable\s*\(\s*["']([a-zA-Z_][\w]*)["']/.exec(lineText);
-      if (drizzle?.[1] !== undefined) push(drizzle[1].toLowerCase(), "maps_to_table", 0.95);
+  /** `pgTable("orders", { totalCents: integer("total_cents").notNull() })` */
+  private drizzleTable(call: Syn, args: Syn): void {
+    const literal = (n: Syn | undefined): string | undefined =>
+      n?.type === "string" ? textOf(this.src, n).slice(1, -1) : undefined;
+    const table = literal(args.kids[0]);
+    let shape = args.kids[1];
+    // `pgTable("t", (t) => ({ id: t.serial() }))`
+    if (shape?.type === "arrow_function") shape = kidOf(kid(shape, "body") ?? shape, "object");
+    if (table === undefined || shape?.type !== "object") return;
+    const columns = shape.kids.flatMap((pair) => {
+      const key = pair.type === "pair" ? kid(pair, "key") : undefined;
+      let value = key === undefined ? undefined : kid(pair, "value");
+      if (key === undefined || value === undefined) return [];
+      // The column builder is the innermost call of the chain.
+      for (let inner: Syn | undefined = value; inner !== undefined; ) {
+        if (inner.type === "call_expression") value = inner;
+        inner = kid(inner, inner.type === "call_expression" ? "function" : "object");
+      }
+      if (value.type !== "call_expression") return [];
+      const given = literal(kid(value, "arguments")?.kids[0]);
+      const name = given ?? (key.type === "string" ? textOf(this.src, key).slice(1, -1) : textOf(this.src, key));
+      if (given !== undefined || !/[A-Z]/.test(name)) return [{ name, line: pair.line }];
+      // Without a name the column is the key, or its snake_case when the client is set up that way.
+      const snake = name.replace(/([A-Z])/g, "_$1").toLowerCase();
+      return [name, snake].map((n) => ({ name: n, line: pair.line, certain: false }));
     });
+    this.edges.push(...mappedTableEdges({ sourceUri: this.ownerAt(call.line), table, line: call.line, columns }));
   }
 
   /** Every string or template that holds a query, wherever it is written. */
@@ -650,6 +661,7 @@ class FileWalk {
     const callee = n.type === "call_expression" ? kid(n, "function") : undefined;
     const name = callee === undefined ? "" : /[\w$]+$/.exec(textOf(this.src, callee))?.[0] ?? "";
     const args = callee === undefined ? undefined : kid(n, "arguments");
+    if (args !== undefined && /^(?:pg|mysql|sqlite)Table$|^table$/.test(name)) this.drizzleTable(n, args);
     for (const k of n.kids) this.queries(k, k === args ? DATABASE_CALL.test(name) : inDatabaseCall && n.type !== "arrow_function");
   }
 }

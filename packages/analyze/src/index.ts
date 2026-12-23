@@ -16,6 +16,10 @@ export type {
 } from "./cochange.js";
 export { affectedFiles, fileImports, oneWayDirections } from "./files.js";
 export type { FileImport, ImportDirection } from "./files.js";
+export { findDuplicateHelpers } from "./duplicates.js";
+export type { DuplicateHelper } from "./duplicates.js";
 export { findBrokenContracts } from "./contracts.js";
 export type { BrokenContract } from "./contracts.js";
 export { describeSymbols } from "./describe.js";
+export { selectTestFiles } from "./affected.js";
+export type { ChangedFile, LineRange } from "./affected.js";

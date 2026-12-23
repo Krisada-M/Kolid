@@ -102,6 +102,13 @@ function toNodeRow(r: Record<string, unknown>): StoredNodeRow {
   };
 }
 
+const BY_KIND = `
+  SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
+  FROM edges e
+  JOIN files f ON f.id = e.file_id
+  WHERE e.kind = ?
+`;
+
 /**
  * UnifiedReadView merges a read-only Base Store with an optional Worktree Delta Overlay
  * using an in-memory tombstone Set<string> and per-DB prepared statements
@@ -275,13 +282,43 @@ export class UnifiedReadView {
   }
 
   getAllEdgesByKind(kind: string): StoredEdgeRow[] {
-    const queryText = `
-      SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
-      FROM edges e
-      JOIN files f ON f.id = e.file_id
-      WHERE e.kind = ?
-    `;
-    return this.queryEdges(queryText, [kind]);
+    return this.queryEdges(BY_KIND, [kind]);
+  }
+
+  /** Edges the base has in files this work changed or deleted, as they were. */
+  getReplacedEdgesByKind(kind: string): StoredEdgeRow[] {
+    return this.tombstones.size === 0 ? [] : this.queryEdges(BY_KIND, [kind], "replaced");
+  }
+
+  /** Symbols the base has in files this work changed or deleted. */
+  getReplacedSymbols(): string[] {
+    const query = this.baseDb.prepare("SELECT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ?");
+    return [...this.tombstones].flatMap((path) => query.all(path).map((r) => String(r["uri"])));
+  }
+
+  /** The whole graph in memory, for walks that would otherwise run a query per step. */
+  loadGraph(): { nodes: StoredNodeRow[]; edges: StoredEdgeRow[] } {
+    const edges = this.queryEdges(
+      `SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
+         FROM edges e JOIN files f ON f.id = e.file_id`,
+      [],
+    );
+    const nodes: StoredNodeRow[] = [];
+    const collect = (db: SqliteDatabase, applyTombstone: boolean): void => {
+      const rows = db
+        .prepare(
+          `SELECT n.symbol_uri, n.name, n.kind, f.relative_path, n.start_line, n.end_line, n.provenance, n.confidence, n.metadata_json
+             FROM nodes n JOIN files f ON f.id = n.file_id`,
+        )
+        .all();
+      for (const r of rows) {
+        const row = toNodeRow(r);
+        if (!(applyTombstone && this.tombstones.has(row.filePath))) nodes.push(row);
+      }
+    };
+    if (this.deltaDb !== undefined) collect(this.deltaDb, false);
+    collect(this.baseDb, true);
+    return { nodes, edges };
   }
 
   getNodesInFile(relativePath: string): StoredNodeRow[] {
@@ -355,7 +392,7 @@ export class UnifiedReadView {
     const fileQuery = `
       SELECT f.relative_path, f.domain_id, f.parse_status,
              (SELECT COUNT(*) FROM nodes WHERE file_id = f.id) AS n,
-             (SELECT COUNT(*) FROM edges WHERE file_id = f.id) AS e,
+             (SELECT COUNT(*) FROM edges WHERE file_id = f.id AND kind <> 'member_of') AS e,
              (SELECT COUNT(*) FROM object_members WHERE file_id = f.id) AS m
       FROM files f
     `;
@@ -540,11 +577,11 @@ export class UnifiedReadView {
     };
   }
 
-  private queryEdges(queryText: string, params: unknown[]): StoredEdgeRow[] {
+  private queryEdges(queryText: string, params: unknown[], from: "current" | "replaced" = "current"): StoredEdgeRow[] {
     const out: StoredEdgeRow[] = [];
     const seen = new Set<string>();
 
-    const collect = (db: SqliteDatabase, applyTombstone: boolean): void => {
+    const collect = (db: SqliteDatabase, isBase: boolean): void => {
       const rows = db.prepare(queryText).all(...params) as Array<{
         source_uri: string;
         target_uri: string;
@@ -556,7 +593,7 @@ export class UnifiedReadView {
         confidence: number;
       }>;
       for (const r of rows) {
-        if (applyTombstone && this.tombstones.has(r.relative_path)) continue;
+        if (isBase && this.tombstones.has(r.relative_path) !== (from === "replaced")) continue;
         const dedupKey = `${r.source_uri}|${r.target_uri}|${r.kind}|${r.line ?? -1}|${r.col ?? -1}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
@@ -573,7 +610,7 @@ export class UnifiedReadView {
       }
     };
 
-    if (this.deltaDb !== undefined) collect(this.deltaDb, false);
+    if (this.deltaDb !== undefined && from === "current") collect(this.deltaDb, false);
     collect(this.baseDb, true);
     return out;
   }

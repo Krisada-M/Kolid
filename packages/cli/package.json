@@ -21,18 +21,19 @@
     }
   },
   "dependencies": {
-    "@kolid/kernel": "workspace:*",
-    "@kolid/harness": "workspace:*",
-    "@kolid/sarif": "workspace:*",
-    "@kolid/store": "workspace:*",
-    "@kolid/ingest": "workspace:*",
     "@kolid/analyze": "workspace:*",
+    "@kolid/harness": "workspace:*",
+    "@kolid/ingest": "workspace:*",
+    "@kolid/kernel": "workspace:*",
     "@kolid/mcp": "workspace:*",
-    "@kolid/pack-ts": "workspace:*",
-    "@kolid/pack-sql": "workspace:*",
+    "@kolid/pack-go": "workspace:*",
     "@kolid/pack-json": "workspace:*",
+    "@kolid/pack-python": "workspace:*",
     "@kolid/pack-rust": "workspace:*",
-    "@kolid/pack-go": "workspace:*"
+    "@kolid/pack-sql": "workspace:*",
+    "@kolid/pack-ts": "workspace:*",
+    "@kolid/sarif": "workspace:*",
+    "@kolid/store": "workspace:*"
   },
   "scripts": {
     "build": "tsc -b && node -e \"import('node:fs').then(f=>f.chmodSync('dist/bin.js',0o755))\""

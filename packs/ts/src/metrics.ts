@@ -1,5 +1,5 @@
 import { isFunctionValue, textOf } from "./module-model.js";
-import { kid, loadSyntaxEngine, parseSource, type Syn } from "./syntax.js";
+import { kid, loadGrammars, parseSource, type Syn } from "@kolid/syntax";
 
 export interface FunctionShape {
   name: string;
@@ -14,7 +14,7 @@ const NESTS = /^(if_statement|for_statement|for_in_statement|while_statement|do_
 
 /** Shape of each named function. A callback belongs to the function it is written in. */
 export async function measureFunctions(file: string, source: string): Promise<FunctionShape[]> {
-  await loadSyntaxEngine();
+  await loadGrammars("typescript", "tsx");
   const src = source.replaceAll("\r\n", "\n");
   const found: FunctionShape[] = [];
 
@@ -46,6 +46,6 @@ export async function measureFunctions(file: string, source: string): Promise<Fu
     const scope = /^(class|class_declaration|abstract_class_declaration)$/.test(n.type) ? label : owner;
     for (const k of n.kids) visit(k, scope);
   };
-  visit(parseSource(file, src), "");
+  visit(parseSource(/\.[mc]?ts$/.test(file) ? "typescript" : "tsx", file, src), "");
   return found;
 }

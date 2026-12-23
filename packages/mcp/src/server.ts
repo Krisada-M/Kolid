@@ -5,6 +5,7 @@ import {
   describeSymbols,
   detectCycles,
   findBrokenContracts,
+  findDuplicateHelpers,
   exploreSymbols,
   formatFileSkeleton,
 } from "@kolid/analyze";
@@ -194,6 +195,18 @@ export function invokeKolidMcpTool(
           }
         }
         const broken = findBrokenContracts(view);
+        const duplicates = findDuplicateHelpers(view, {
+          read: (path) => {
+            try {
+              return readFileSync(resolve(ctx.worktreeRoot, assertSafeRelativePath(ctx.worktreeRoot, path)), "utf8");
+            } catch {
+              return undefined;
+            }
+          },
+        }).map(({ added, original, callers }) => ({
+          added: added.symbolUri, filePath: added.filePath, line: added.startLine, original: original.symbolUri, callers,
+          originalAt: `${original.filePath}:${original.startLine}`,
+        }));
         const truncated = changedFiles.length > 20;
         const text = [
           `Changed files in delta overlay: ${changedFiles.length} (truncated=${String(truncated)})`,
@@ -204,6 +217,7 @@ export function invokeKolidMcpTool(
             (b) =>
               `  ${b.certain ? "BROKEN" : "UNKNOWN"} ${b.user.filePath}:${b.user.line} ${b.user.sourceUri} uses ${b.contractUri}, removed at ${b.removedAt.filePath}:${b.removedAt.line}`,
           ),
+          ...duplicates.slice(0, 20).map((d) => `  DUPLICATE ${d.filePath}:${d.line} ${d.added} repeats ${d.original} (${d.originalAt}, ${d.callers} callers); use the original if it fits`),
         ].join("\n") + "\n";
 
         return {
@@ -213,6 +227,7 @@ export function invokeKolidMcpTool(
             changes: changes.map(({ filePath, status }) => ({ filePath, status })),
             impactedTargets,
             brokenContracts: broken,
+            duplicates,
             truncated,
             partial: truncated,
           },

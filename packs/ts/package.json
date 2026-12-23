@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@kolid/kernel": "workspace:*",
-    "@kolid/pack-sql": "workspace:*"
+    "@kolid/pack-sql": "workspace:*",
+    "@kolid/syntax": "workspace:*"
   }
 }

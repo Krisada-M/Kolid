@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 import type { RepoFiles } from "@kolid/kernel/graph-types";
-import { diskFiles, repoPath } from "./repo-files.js";
+import { diskFiles, repoPath } from "@kolid/syntax";
 import { resolveDistToSourceFile, resolveWorkspaceSpecifier } from "./workspace-resolver.js";
 
 export interface TsPathAliases {

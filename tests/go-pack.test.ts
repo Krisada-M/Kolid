@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { GoDomainProvider } from "../packs/go/dist/index.js";
+import { diskFiles } from "../packs/syntax/dist/index.js";
 import { createDefaultDomainRegistry } from "../packages/cli/dist/commands/index-cmd.js";
 import { validateKolidConfig } from "../packages/harness/dist/index.js";
 
@@ -76,7 +81,7 @@ test("Go emits declarations, imports and exact literal edges with function attri
   assert.equal(literalEdges.find((edge) => edge.targetUri === "sql://table/jobs")?.sourceUri, saves[0]?.symbolUri);
 });
 
-test("Go indexes grouped and generic declarations without yielding function-type symbols", async () => {
+test("Go indexes grouped and generic declarations and takes a function type for a type, not a function", async () => {
   const registry = await createDefaultDomainRegistry();
   const source = [
     "package example",
@@ -90,8 +95,8 @@ test("Go indexes grouped and generic declarations without yielding function-type
   const result = await registry.extractFile(file("sample.go", source));
   assert.ok(result);
   assert.deepEqual(result.nodes.map(({ name, kind }) => [name, kind]), [
-    ["Store", "struct"], ["Reader", "interface"], ["Box", "struct"],
-    ["Fetch", "function"], ["Get", "method"], ["Make", "function"],
+    ["Store", "struct"], ["Reader", "interface"], ["Alias", "type"], ["Box", "struct"],
+    ["Fetch", "function"], ["Get", "method"], ["Make", "function"], ["Callback", "type"],
   ]);
 });
 
@@ -183,3 +188,64 @@ test("Go literal edges require imported and unshadowed receivers", async () => {
   ]);
 });
 
+async function goLinks(t: TestContext, files: Record<string, string>, path: string, kind = "calls"): Promise<string[]> {
+  const root = mkdtempSync(join(tmpdir(), "kolid-go-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), text);
+  }
+  const text = files[path] as string;
+  const out = await new GoDomainProvider().extract({ repoRoot: root, relativePath: path, sourceText: text, sizeBytes: text.length, files: diskFiles(root) });
+  return out.edges.filter((e) => e.kind === kind && !e.targetUri.startsWith("go-import:")).map((e) => `${e.sourceUri.split("#")[1] ?? "file"} -> ${e.targetUri.replace(/^[\w-]+:\/\//, "")}`).sort();
+}
+
+test("Go links calls through packages, embedding, results, ranges and shadowing", async (t) => {
+  const files = {
+    "go.mod": "module example.com/app\n",
+    "store/store.go": [
+      "package store",
+      "type Base struct{}",
+      "func (b *Base) Close() error { return nil }",
+      "type Item struct{}",
+      "func (i Item) Price() int { return 1 }",
+      "type Items []Item",
+      "type Store struct { *Base; items map[string][]*Item; next func() *Item }",
+      "func Open(name string) (*Store, error) { return &Store{}, nil }",
+      "type Closer interface { Close() error }",
+    ].join("\n"),
+    "store/more.go": "package store\nfunc (s *Store) All() Items { return nil }\nfunc (s *Store) reset() { s.next().Price(); s.Close(); helper() }\n",
+    "store/helper.go": "package store\nfunc helper() {}\n",
+    "main.go": [
+      "package main",
+      'import db "example.com/app/store"',
+      "func helper() {}",
+      "func main() {",
+      '  s, err := db.Open("x")',
+      "  for _, item := range s.All() { item.Price() }",
+      "  s.All()[0].Price()",
+      "  if c, ok := any(s).(db.Closer); ok { c.Close() }",
+      "  helper := func() {}",
+      "  helper()",
+      "  s := other()",
+      "  s.Close()",
+      "  _ = err",
+      "}",
+    ].join("\n"),
+  };
+  assert.deepEqual(await goLinks(t, files, "main.go"), [
+    "main -> store/store.go#Closer.Close", "main -> store/more.go#Store.All", "main -> store/more.go#Store.All",
+    "main -> store/store.go#Item.Price", "main -> store/store.go#Item.Price", "main -> store/store.go#Open",
+  ].sort());
+  assert.deepEqual(await goLinks(t, files, "store/more.go"), [
+    "Store.reset -> store/helper.go#helper", "Store.reset -> store/store.go#Base.Close", "Store.reset -> store/store.go#Item.Price",
+  ]);
+  assert.deepEqual(await goLinks(t, files, "store/store.go", "dispatches"), ["Closer.Close -> store/store.go#Base.Close", "Closer.Close -> store/store.go#Base.Close"]);
+  assert.deepEqual(await goLinks(t, files, "main.go", "imports"), ["file -> store"]);
+});
+
+test("Go survives a generated file that joins thousands of strings", async (t) => {
+  const joined = Array.from({ length: 9000 }, (_, i) => `"part ${i}"`).join(" + ");
+  const links = await goLinks(t, { "go.mod": "module x.dev/a\n", "docs.go": `package a\nfunc part() string { return "" }\nvar doc = part() + ${joined} + part()\n` }, "docs.go");
+  assert.deepEqual(links, ["doc -> docs.go#part", "doc -> docs.go#part"]);
+});

@@ -27,7 +27,7 @@ function historyOf(file: string): string {
   let dir = posix.dirname(file);
   if (/^(?:migration|up)\.sql$/i.test(posix.basename(file))) dir = posix.dirname(dir);
   // `migrations/0.22/01.sql` and `migrations/0.23/01.sql` are one history.
-  while (/^v?\d[\w.-]*$/i.test(posix.basename(dir))) dir = posix.dirname(dir);
+  while (/^v?\d[\d._-]*(?:(?:alpha|beta|rc)[\d.]*)?$/i.test(posix.basename(dir))) dir = posix.dirname(dir);
   return dir;
 }
 

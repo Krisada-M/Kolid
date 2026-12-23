@@ -27,6 +27,15 @@ export function diskFiles(repoRoot: string): RepoFiles {
           return [];
         }
       },
+      filesIn(path) {
+        try {
+          return readdirSync(join(root, path), { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name);
+        } catch {
+          return [];
+        }
+      },
       read(path) {
         try {
           return readFileSync(join(root, path), "utf8");

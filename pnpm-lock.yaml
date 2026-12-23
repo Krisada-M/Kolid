@@ -172,6 +172,15 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      tree-sitter-go:
+        specifier: 0.25.0
+        version: 0.25.0
+      tree-sitter-python:
+        specifier: 0.25.0
+        version: 0.25.0
+      tree-sitter-rust:
+        specifier: 0.24.0
+        version: 0.24.0
       tree-sitter-typescript:
         specifier: 0.23.2
         version: 0.23.2
@@ -214,6 +223,9 @@ importers:
       '@kolid/pack-json':
         specifier: workspace:*
         version: link:../../packs/json
+      '@kolid/pack-python':
+        specifier: workspace:*
+        version: link:../../packs/python
       '@kolid/pack-rust':
         specifier: workspace:*
         version: link:../../packs/rust
@@ -275,12 +287,27 @@ importers:
       '@kolid/pack-sql':
         specifier: workspace:*
         version: link:../sql
+      '@kolid/syntax':
+        specifier: workspace:*
+        version: link:../syntax
 
   packs/json:
     dependencies:
       '@kolid/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+
+  packs/python:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+      '@kolid/pack-sql':
+        specifier: workspace:*
+        version: link:../sql
+      '@kolid/syntax':
+        specifier: workspace:*
+        version: link:../syntax
 
   packs/rust:
     dependencies:
@@ -290,6 +317,9 @@ importers:
       '@kolid/pack-sql':
         specifier: workspace:*
         version: link:../sql
+      '@kolid/syntax':
+        specifier: workspace:*
+        version: link:../syntax
 
   packs/sql:
     dependencies:
@@ -300,6 +330,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sarif
 
+  packs/syntax:
+    dependencies:
+      '@kolid/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+
   packs/ts:
     dependencies:
       '@kolid/kernel':
@@ -308,6 +344,9 @@ importers:
       '@kolid/pack-sql':
         specifier: workspace:*
         version: link:../sql
+      '@kolid/syntax':
+        specifier: workspace:*
+        version: link:../syntax
 
 packages:
 
@@ -483,10 +522,34 @@ packages:
     resolution: {integrity: sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==}
     hasBin: true
 
+  tree-sitter-go@0.25.0:
+    resolution: {integrity: sha512-APBc/Dq3xz/e35Xpkhb1blu5UgW+2E3RyGWawZSCNcbGwa7jhSQPS8KsUupuzBla8PCo8+lz9W/JDJjmfRa2tw==}
+    peerDependencies:
+      tree-sitter: ^0.25.0
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
   tree-sitter-javascript@0.23.1:
     resolution: {integrity: sha512-/bnhbrTD9frUYHQTiYnPcxyHORIw157ERBa6dqzaKxvR/x3PC4Yzd+D1pZIMS6zNg2v3a8BZ0oK7jHqsQo9fWA==}
     peerDependencies:
       tree-sitter: ^0.21.1
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
+  tree-sitter-python@0.25.0:
+    resolution: {integrity: sha512-eCmJx6zQa35GxaCtQD+wXHOhYqBxEL+bp71W/s3fcDMu06MrtzkVXR437dRrCrbrDbyLuUDJpAgycs7ncngLXw==}
+    peerDependencies:
+      tree-sitter: ^0.25.0
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
+  tree-sitter-rust@0.24.0:
+    resolution: {integrity: sha512-NWemUDf629Tfc90Y0Z55zuwPCAHkLxWnMf2RznYu4iBkkrQl2o/CHGB7Cr52TyN5F1DAx8FmUnDtCy9iUkXZEQ==}
+    peerDependencies:
+      tree-sitter: ^0.22.1
     peerDependenciesMeta:
       tree-sitter:
         optional: true
@@ -627,7 +690,22 @@ snapshots:
 
   node-gyp-build@4.8.4: {}
 
+  tree-sitter-go@0.25.0:
+    dependencies:
+      node-addon-api: 8.9.2
+      node-gyp-build: 4.8.4
+
   tree-sitter-javascript@0.23.1:
+    dependencies:
+      node-addon-api: 8.9.2
+      node-gyp-build: 4.8.4
+
+  tree-sitter-python@0.25.0:
+    dependencies:
+      node-addon-api: 8.9.2
+      node-gyp-build: 4.8.4
+
+  tree-sitter-rust@0.24.0:
     dependencies:
       node-addon-api: 8.9.2
       node-gyp-build: 4.8.4

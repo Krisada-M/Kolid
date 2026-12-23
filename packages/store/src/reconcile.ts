@@ -151,14 +151,17 @@ async function refreshDependents(
   const importersOf = [baseDb, deltaDb].map((db) =>
     db.prepare(
       `SELECT DISTINCT f.relative_path AS path, e.kind AS kind FROM edges e JOIN files f ON f.id = e.file_id
-        WHERE e.target_uri = ? AND e.kind IN ('imports', 'imports_type', 'reexports')`,
+        WHERE e.target_uri = ? AND e.kind IN ('imports', 'imports_type', 'reexports', 'member_of')`,
     ),
   );
+  // Files of one package see each other without importing anything.
+  const groupsOf = [baseDb, deltaDb].map((db) => db.prepare("SELECT DISTINCT target_uri AS uri FROM edges WHERE source_uri = ? AND kind = 'member_of'"));
   const seen = new Set(reshaped);
   const queue = [...reshaped];
   while (queue.length > 0 && dependents.size < MAX_DEPENDENTS) {
     const target = `file://${queue.pop() as string}`;
-    for (const row of importersOf.flatMap((q) => q.all(target))) {
+    const targets = [target, ...groupsOf.flatMap((q) => q.all(target)).map((r) => String(r["uri"]))];
+    for (const row of importersOf.flatMap((q) => targets.flatMap((uri) => q.all(uri)))) {
       const path = String(row["path"]);
       if (!editedSet.has(path)) dependents.add(path);
       // A barrel passes the change on to whoever imports the barrel.

@@ -1,4 +1,6 @@
-import { fileImports, findBrokenContracts } from "@kolid/analyze";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileImports, findBrokenContracts, findDuplicateHelpers } from "@kolid/analyze";
 import type { ForbiddenImport, KolidConfig } from "@kolid/harness";
 import type { SarifLog, SarifResult } from "@kolid/sarif";
 import { reconcileWorktree, UnifiedReadView } from "@kolid/store";
@@ -86,13 +88,37 @@ export function auditContracts(view: UnifiedReadView): SarifLog {
   );
 }
 
+/** Never an error: two functions may look alike for a reason. */
+function auditDuplicates(view: UnifiedReadView, root: string): SarifLog {
+  const read = (path: string): string | undefined => {
+    try {
+      return readFileSync(join(root, path), "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  return log(
+    "kolid-duplicates",
+    findDuplicateHelpers(view, { read }).map(({ added, original, callers }) =>
+      result(
+        "kolid/duplicate-helper",
+        "warning",
+        added.filePath,
+        added.startLine,
+        `${added.name} repeats ${original.name} at ${original.filePath}:${original.startLine}, which has ${callers} caller${callers === 1 ? "" : "s"}`,
+      ),
+    ),
+  );
+}
+
 /** Graph-backed findings for `kolid check` and the Stop hook. */
 export async function auditGraph(cwd: string, config: KolidConfig): Promise<SarifLog[]> {
-  return withCurrentGraph(cwd, (view) => {
+  return withCurrentGraph(cwd, (view, paths) => {
     const logs: SarifLog[] = [];
     const rules = config.style?.architecture?.forbiddenImports ?? [];
     if (rules.length > 0) logs.push(auditArchitecture(view, rules));
     if (config.contracts === true) logs.push(auditContracts(view));
+    if (config.duplicates === true) logs.push(auditDuplicates(view, paths.worktreeRoot));
     return logs;
   });
 }

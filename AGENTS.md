@@ -12,7 +12,7 @@ Monorepo for Kolid (Clean-Room Polyglot Code Graph & Deterministic Control Plane
 ## Architecture Boundaries (Non-Negotiable)
 1. **Language-Agnostic Kernel:** `packages/kernel`, `store`, `analyze`, `sarif` MUST NOT reference `typescript`, `rust`, `sql`, `json`, or language ASTs directly. Use `DomainProvider`.
 2. **Lazy-Engine Boundary:** Read paths (`cli/hook`, `cli/status`, `store`) MUST NOT import `packages/ingest` or WASM modules (`PreToolUse` budget < 40ms).
-3. **Zero Native Addons / No Bundled Compilers:** Use `node:sqlite`; `packs/ts` parses with tree-sitter WASM, other packs with hand-written TypeScript. A new parser must be WASM (never a native addon) and call `tree.delete()` in `finally`.
+3. **Zero Native Addons / No Bundled Compilers:** Use `node:sqlite`; `packs/syntax` parses TypeScript, Python, Go and Rust with tree-sitter WASM, one grammar per language on demand; SQL and JSON use hand-written TypeScript. A new parser must be WASM (never a native addon) and call `tree.delete()` in `finally`.
 4. **SQLite Safety:** Always `BEGIN IMMEDIATE` for writes, `PRAGMA busy_timeout = 5000`, never `immutable=1` on live DBs, auto-fallback off WSL2 `/mnt/*` to `$XDG_CACHE_HOME`.
 5. **Honest Uncertainty:** Never strip `provenance` or `confidence` in MCP output. Emit `risk: "UNKNOWN"` when unresolved.
 6. **Zero-Destructive Config:** Never fallback `JSON.parse` to `{}` before writing user configs. Abort on parse error or symlink.
@@ -31,5 +31,5 @@ Monorepo for Kolid (Clean-Room Polyglot Code Graph & Deterministic Control Plane
 - `docs/adr/` — Minimal ADRs (0001–0003)
 - `docs/tickets/` — Vertical tracer-bullet tickets
 - `packages/{kernel,store,ingest,analyze,sarif,harness,mcp,cli}`
-- `packs/{ts,rust,sql,json}`
+- `packs/{ts,rust,go,python,sql,json}`; `packs/syntax` holds the shared parser and name resolver
 - `evals/` — Salvaged real-bug fixtures + Precision Torture Suite

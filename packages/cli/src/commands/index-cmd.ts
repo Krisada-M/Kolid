@@ -16,7 +16,7 @@ import { formatCoverageLines } from "@kolid/mcp";
 import { resolveSafeRepoModulePath } from "@kolid/kernel";
 import { LazyDomainRegistry, registerDomainPlugins, type LazyProviderRegistration } from "@kolid/ingest";
 // Plain constant (no parser/WASM): coverage metadata must name excluded files without loading the provider.
-import { EXCLUDED_LOCKFILES } from "@kolid/pack-json";
+import { ENV_TEMPLATES, EXCLUDED_LOCKFILES, isEnvTemplate, isOpenApiYaml } from "@kolid/pack-json";
 import { readKolidConfig, type KolidConfig, type KolidPluginConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { createIndexProgressRenderer } from "./progress.js";
@@ -56,8 +56,8 @@ async function createDomainRegistry(
 
   register({
     id: "sql",
-    extensions: [".sql"],
-    canHandle: (p) => p.toLowerCase().endsWith(".sql"),
+    extensions: [".sql", ".prisma"],
+    canHandle: (p) => /\.(?:sql|prisma)$/i.test(p),
     load: async () => {
       const { SqlDomainProvider } = await import("@kolid/pack-sql");
       return new SqlDomainProvider();
@@ -67,8 +67,9 @@ async function createDomainRegistry(
   register({
     id: "json",
     extensions: [".json"],
+    fileNames: ENV_TEMPLATES,
     excludedFileNames: EXCLUDED_LOCKFILES,
-    canHandle: (p) => p.endsWith(".json"),
+    canHandle: (p) => p.endsWith(".json") || isEnvTemplate(p) || isOpenApiYaml(p),
     load: async () => {
       const { JsonDomainProvider } = await import("@kolid/pack-json");
       return new JsonDomainProvider(config?.cache?.maxJsonBytes);
@@ -95,6 +96,16 @@ async function createDomainRegistry(
       // Load Go code only after a Go file reaches the registry.
       const { GoDomainProvider } = await import("@kolid/pack-go");
       return new GoDomainProvider();
+    },
+  });
+
+  register({
+    id: "python",
+    extensions: [".py", ".pyi"],
+    canHandle: (p) => /\.pyi?$/.test(p),
+    load: async () => {
+      const { PythonDomainProvider } = await import("@kolid/pack-python");
+      return new PythonDomainProvider();
     },
   });
 

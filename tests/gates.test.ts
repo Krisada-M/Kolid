@@ -62,6 +62,101 @@ describe("Proof of Done", () => {
     assert.equal(r.kolid("affected").stdout, "test/b.test.mjs\n");
   });
 
+  describe("when a file holds several symbols", () => {
+    const edit = (t: TestContext, extra: Record<string, string>, from: string, to: string, file = "src/lib.ts") => {
+      const r = repo(t, { "kolid.json": files["kolid.json"], ...extra });
+      const text = r.read(file);
+      assert.ok(text.includes(from));
+      r.write(file, text.replace(from, to));
+      return r.kolid("affected").stdout.split("\n").filter(Boolean);
+    };
+    const lib = {
+      "src/lib.ts": "export const one = () => 1;\nexport const two = () => 2;\nexport const LIMIT = 5;\nconsole.log(LIMIT);\n",
+      "src/index.ts": 'export {\n  one,\n  two as second,\n} from "./lib";\n',
+      "test/one.test.ts": 'import {\n  one,\n} from "../src/index";\none();\n',
+      "test/two.test.ts": 'import { second as s } from "../src/index";\ns();\n',
+    };
+
+    it("selects the tests that reach the edited one, through barrels and other names", (t) => {
+      assert.deepEqual(edit(t, lib, "=> 1", "=> 3"), ["test/one.test.ts"]);
+      assert.deepEqual(edit(t, lib, "=> 2", "=> 3"), ["test/two.test.ts"]);
+    });
+
+    it("falls back to the whole file for top-level statements", (t) => {
+      assert.deepEqual(edit(t, lib, "console.log(LIMIT)", "console.log(0)"), ["test/one.test.ts", "test/two.test.ts"]);
+    });
+
+    const shape = {
+      "src/lib.ts": [
+        'import { Outside } from "framework";',
+        "export class Cart {",
+        "  #sum = () => 1;",
+        "  total() {",
+        "    return this.#sum();",
+        "  }",
+        "  clear() {",
+        "    return 0;",
+        "  }",
+        "}",
+        "export class Hook extends Outside {",
+        "  onStart() {",
+        "    return 7;",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "test/total.test.ts": 'import { Cart } from "../src/lib";\nconst c: any = new Cart();\nc.total();\n',
+      "test/clear.test.ts": 'import { Cart } from "../src/lib";\nconst { clear } = new Cart();\nclear();\n',
+      "test/hook.test.ts": 'import { Hook } from "../src/lib";\nnew Hook();\n',
+      "test/names.test.ts": 'const o = { onStart() {}, total() {} };\no.onStart();\no.total();\n',
+    };
+
+    it("reaches members through untyped objects, destructuring and private fields", (t) => {
+      assert.deepEqual(edit(t, shape, "=> 1", "=> 2"), ["test/total.test.ts"]);
+      assert.deepEqual(edit(t, shape, "return 0", "return 1"), ["test/clear.test.ts"]);
+    });
+
+    it("counts code that runs when a file loads, whoever uses its result", (t) => {
+      const eager = {
+        "src/lib.ts": "export function make() {\n  return 1;\n}\nexport function later() {\n  return 2;\n}\n",
+        "src/table.ts": 'import { later, make } from "./lib";\nexport const eager: () => number = wrap(make());\nexport const lazy = () => later();\nexport const other = 3;\nfunction wrap(n: number) {\n  return () => n;\n}\n',
+        "test/other.test.ts": 'import { other } from "../src/table";\nother;\n',
+      };
+      assert.deepEqual(edit(t, eager, "return 1", "return 5"), ["test/other.test.ts"]);
+      assert.deepEqual(edit(t, eager, "return 2", "return 5"), []);
+    });
+
+    it("runs members of a class with a base outside the repository whenever the class is used", (t) => {
+      assert.deepEqual(edit(t, shape, "return 7", "return 8"), ["test/hook.test.ts"]);
+    });
+  });
+
+  it("selects Go and Python tests, which name no file of their package", (t) => {
+    const r = repo(t, {
+      "kolid.json": files["kolid.json"],
+      "go.mod": "module x.dev/app\n",
+      "calc/add.go": "package calc\n\nfunc Add() int {\n\treturn 1\n}\n\nfunc Sub() int {\n\treturn 2\n}\n",
+      "calc/use.go": "package calc\n\nfunc Twice() int { return Add() * 2 }\n",
+      "calc/twice_test.go": "package calc\n\nfunc TestTwice(t *testing.T) { Twice() }\n",
+      "calc/sub_test.go": "package calc_test\n\nimport \"x.dev/app/calc\"\n\nfunc TestSub(t *testing.T) { calc.Sub() }\n",
+      "app/core.py": "def one():\n    return 1\n\ndef two():\n    return 2\n",
+      "tests/conftest.py": "import pytest\nfrom app.core import one\n\n@pytest.fixture\ndef value():\n    return one()\n",
+      "tests/test_value.py": "def test_value(value):\n    assert value\n",
+      "tests/test_two.py": "from app.core import two\n\ndef test_two():\n    two()\n",
+    });
+    const affected = () => r.kolid("affected").stdout.split("\n").filter(Boolean);
+    r.write("calc/add.go", r.read("calc/add.go").replace("return 1", "return 3"));
+    assert.deepEqual(affected(), ["calc/twice_test.go"]);
+    r.git("checkout", "-q", ".");
+    r.write("calc/add.go", r.read("calc/add.go").replace("return 2", "return 3"));
+    assert.deepEqual(affected(), ["calc/sub_test.go"]);
+    r.git("checkout", "-q", ".");
+    r.write("app/core.py", r.read("app/core.py").replace("return 2", "return 3"));
+    assert.ok(affected().includes("tests/test_two.py"));
+    r.write("app/core.py", r.read("app/core.py").replace("return 1", "return 3"));
+    assert.deepEqual(affected(), ["tests/test_two.py", "tests/test_value.py"]);
+  });
+
   it("blocks until the tests pass on this exact code", (t) => {
     const r = repo(t, files);
     assert.equal(r.stop().status, 0, "nothing changed yet");
@@ -246,4 +341,44 @@ it("explains the symbols a question names in one answer", (t) => {
   assert.match(text, /2\t {2}return 42;/);
   assert.ok(ask({ query: "start finish", maxChars: 1000 }).length < 1400);
   assert.match(ask({ query: "nothingLikeThis" }), /No symbols matched/);
+});
+
+describe("Duplicate helpers", () => {
+  const helper = (name: string, value: string) => [
+    `export function ${name}(${value}: string, limit: number) {`,
+    `  const parts = ${value}.trim().toLowerCase().split(/\\s+/);`,
+    "  if (parts.length > limit) return parts.slice(0, limit).join(\"-\");",
+    "  return parts.map((p) => p.replace(/[^a-z0-9]/g, \"\")).filter(Boolean).join(\"-\");",
+    "}",
+  ].join("\n") + "\n";
+  const files = {
+    "kolid.json": config({ duplicates: true }),
+    "src/slug.ts": helper("slugify", "title"),
+    "src/use.ts": 'import { slugify } from "./slug";\nexport const a = slugify("A", 3);\nexport const b = () => slugify("B", 3);\n',
+    "src/old.ts": helper("older", "text"),
+  };
+
+  it("warns about a new function that repeats one, and says who uses the original", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    assert.doesNotMatch(r.kolid("diff").stdout, /DUPLICATE/);
+    r.write("src/post.ts", `export const x = 1;\n${helper("makeSlug", "input")}`);
+    assert.match(r.kolid("diff").stdout, /DUPLICATE src\/post\.ts:2 \S+#makeSlug repeats \S+#(?:slugify|older) /);
+    assert.equal(r.kolid("check").status, 0);
+    assert.equal(r.stop().status, 0);
+  });
+
+  it("stays quiet for edits, moves, tests, short functions and other logic", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    r.write("src/old.ts", helper("older", "text").replace("limit)", "limit + 1)"));
+    r.git("mv", "src/slug.ts", "src/slugs.ts");
+    r.write("src/post.test.ts", helper("makeSlug", "input"));
+    r.write("src/short.ts", "export const one = (a: number) => a + 1;\nexport function two(a: number) {\n  return a + 1;\n}\n");
+    r.write("src/other.ts", helper("other", "input").replace("toLowerCase", "normalize").replace("slice(0, limit)", "reverse()").replace("filter(Boolean)", "sort()"));
+    r.write("src/use.ts", files["src/use.ts"].replace("./slug", "./slugs"));
+    const out = r.kolid("diff").stdout;
+    assert.match(out, /added +src\/slugs\.ts/);
+    assert.doesNotMatch(out, /DUPLICATE/);
+  });
 });

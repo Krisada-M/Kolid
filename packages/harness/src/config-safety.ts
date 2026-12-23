@@ -80,12 +80,15 @@ export interface KolidConfig {
     sql?: boolean;
     json?: boolean;
     go?: boolean;
+    python?: boolean;
   };
   protectedPaths?: string[];
   style?: KolidStyleConfig;
   plugins?: KolidPluginConfig[];
   /** Block changes that remove a table or column that code still uses. */
   contracts?: boolean;
+  /** Warn when new code repeats a function the repository already has. */
+  duplicates?: boolean;
   proof?: KolidProofConfig;
   sarif?: {
     baselinePath?: string;
@@ -101,10 +104,10 @@ export interface KolidConfig {
   };
 }
 
-const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "proof"]);
+const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "duplicates", "proof"]);
 const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
-const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go"]);
+const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go", "python"]);
 const SARIF_KEYS = new Set(["baselinePath", "failOnSeverity", "tools"]);
 const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
@@ -319,6 +322,9 @@ export function validateKolidConfig(
     }
   }
 
+  if (raw.duplicates !== undefined && typeof raw.duplicates !== "boolean") {
+    errors.push('"duplicates" must be a boolean');
+  }
   if (raw.contracts !== undefined && typeof raw.contracts !== "boolean") {
     errors.push('"contracts" must be a boolean');
   }
@@ -531,6 +537,7 @@ export function buildDefaultKolidConfig(): KolidConfig {
       sql: true,
       json: true,
       go: true,
+      python: true,
     },
     protectedPaths: [
       ".env",
@@ -540,6 +547,7 @@ export function buildDefaultKolidConfig(): KolidConfig {
       ".claude/settings.json",
     ],
     contracts: true,
+    duplicates: true,
     sarif: {
       baselinePath: ".kolid/baseline.sarif",
       failOnSeverity: "error",

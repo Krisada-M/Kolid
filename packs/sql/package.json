@@ -13,6 +13,10 @@
     "./query": {
       "types": "./dist/query.d.ts",
       "default": "./dist/query.js"
+    },
+    "./orm": {
+      "types": "./dist/orm.d.ts",
+      "default": "./dist/orm.js"
     }
   },
   "scripts": {
