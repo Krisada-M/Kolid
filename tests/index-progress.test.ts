@@ -253,3 +253,38 @@ describe("Kolid Clean Arc HUD (kolid index)", () => {
     }
   });
 });
+
+/** `script` of util-linux gives a command a real terminal. */
+const hasTerminal = spawnSync("script", ["-qec", "true", "/dev/null"]).status === 0;
+
+describe("Animation in a terminal", { skip: !hasTerminal && "needs script from util-linux" }, () => {
+  const cli = join(process.cwd(), "packages/cli/dist/bin.js");
+  const inTerminal = async (command: string): Promise<string> => {
+    const dir = await mkdtemp(join(tmpdir(), "kolid-anim-"));
+    try {
+      await writeFile(join(dir, "a.ts"), "export const a = () => 1;\nexport const b = () => a();\n");
+      for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]]) spawnSync("git", args, { cwd: dir });
+      const { CI: _, NO_COLOR: __, ...env } = process.env;
+      return spawnSync("script", ["-qec", `stty cols 120; ${command.replace("kolid", `"${process.execPath}" "${cli}"`)}`, "/dev/null"], {
+        cwd: dir, encoding: "utf8", env: { ...env, TERM: "xterm-256color", NODE_NO_WARNINGS: "1" }, timeout: 30_000,
+      }).stdout;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  for (const command of ["kolid index", "kolid impact a"]) {
+    it(`draws while "${command}" builds, then clears before the result`, async () => {
+      const out = await inTerminal(command);
+      assert.ok(brailleCount(out) > 0, out);
+      const shown = out.lastIndexOf("\x1b[?25h");
+      assert.ok(shown > out.lastIndexOf("\x1b[?25l"), "the cursor comes back");
+      assert.equal(brailleCount(out.slice(shown)), 0, "no frame after the result");
+      assert.match(out.slice(shown), command === "kolid index" ? /\[kolid index\] indexed=/ : /Target: ts:\/\/a\.ts#a/);
+    });
+  }
+
+  it("stays off when asked", async () => {
+    assert.equal(brailleCount(await inTerminal("kolid index --no-progress")), 0);
+  });
+});

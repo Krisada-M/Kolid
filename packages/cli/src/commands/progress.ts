@@ -1,4 +1,8 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { IndexProgressEvent } from "@kolid/store";
+import type { ProgressMessage, ProgressThreadData } from "../progress-thread.js";
 
 /** Width of the Braille ring in terminal cells (8 cells × 3 rows = 16 × 12 dots). */
 const RING_COLS = 8;
@@ -105,6 +109,52 @@ function truncateMiddle(text: string, maxLen: number): string {
   return `${text.slice(0, left)}…${text.slice(text.length - (keep - left))}`;
 }
 
+function canAnimate(stream: WritableTerminalLike, env: NodeJS.ProcessEnv, enabled: boolean | undefined): boolean {
+  const isCi = env["CI"] === "true" || env["CI"] === "1";
+  return enabled !== false && stream.isTTY === true && !isCi && env["TERM"] !== "dumb";
+}
+
+/**
+ * The same HUD, drawn by a thread of its own. Indexing holds the main thread for seconds at a time
+ * (waiting for Git, writing the store), and a ring that stands still looks like a program that hangs.
+ */
+export function startIndexProgress(enabled: boolean | undefined): IndexProgressRenderer {
+  const { stderr } = process;
+  if (!canAnimate(stderr, process.env, enabled)) return createIndexProgressRenderer({ enabled: false });
+  // The npm bundle keeps this file in a directory of chunks, below the thread's.
+  const script = ["../progress-thread.js", "../../progress-thread.js"].map((p) => new URL(p, import.meta.url)).find((u) => existsSync(fileURLToPath(u)));
+  if (script === undefined) return createIndexProgressRenderer({ enabled });
+
+  const state = new Int32Array(new SharedArrayBuffer(4));
+  const worker = new Worker(script, { workerData: { fd: stderr.fd, columns: stderr.columns, state: state.buffer as SharedArrayBuffer } satisfies ProgressThreadData });
+  worker.unref();
+  let stopped = false;
+  // Without the picture the work still goes on.
+  worker.on("error", () => (stopped = true));
+
+  const stop = (): void => {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    if (stopped) return;
+    stopped = true;
+    // Waits for the last frame to be cleared, so that it cannot land on the result printed next.
+    Atomics.store(state, 0, 1);
+    Atomics.wait(state, 0, 1, 500);
+  };
+  function onSignal(signal: NodeJS.Signals): void {
+    stop();
+    process.kill(process.pid, signal);
+  }
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
+  const update = (event: IndexProgressEvent): void => {
+    if (!stopped) worker.postMessage({ event, columns: stderr.columns } satisfies ProgressMessage);
+  };
+  update({ phase: "discover", completed: 0, total: 0 });
+  return { active: true, update, stop };
+}
+
 /**
  * Clean Arc HUD for `kolid index`: an 8×3 Braille ring beside three lines
  * (header, progress bar, counters + active file).
@@ -119,10 +169,8 @@ export function createIndexProgressRenderer(
   const env = options.env ?? process.env;
   const intervalMs = options.intervalMs ?? 75;
 
-  const isCi = env["CI"] === "true" || env["CI"] === "1";
-  const isDumb = env["TERM"] === "dumb";
   const noColor = env["NO_COLOR"] !== undefined && env["NO_COLOR"] !== "";
-  const active = options.enabled !== false && stream.isTTY === true && !isCi && !isDumb;
+  const active = canAnimate(stream, env, options.enabled);
 
   if (!active) {
     return { active: false, update: () => {}, stop: () => {} };

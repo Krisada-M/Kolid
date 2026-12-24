@@ -12,7 +12,7 @@ export async function withCurrentGraph<T>(
   cwd: string,
   use: (view: UnifiedReadView, paths: ResolvedWorktreeStorePaths) => T | Promise<T>,
 ): Promise<T> {
-  return withFreshGraph(cwd, {}, async (paths) => {
+  return withFreshGraph(cwd, { progress: true }, async (paths) => {
     const view = new UnifiedReadView(paths.baseDbPath, paths.deltaDbPath);
     try {
       return await use(view, paths);
