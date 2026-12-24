@@ -22,4 +22,5 @@ export { findBrokenContracts } from "./contracts.js";
 export type { BrokenContract } from "./contracts.js";
 export { describeSymbols } from "./describe.js";
 export { selectTestFiles } from "./affected.js";
-export type { ChangedFile, LineRange } from "./affected.js";
+export { isCodeSymbol, wordOf } from "./unlinked.js";
+export type { ChangedFile } from "./affected.js";

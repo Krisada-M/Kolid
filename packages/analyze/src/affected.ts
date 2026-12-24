@@ -1,11 +1,5 @@
-import type { StoredEdgeRow, StoredNodeRow, UnifiedReadView } from "@kolid/store";
+import type { LineRange, StoredEdgeRow, StoredNodeRow, UnifiedReadView } from "@kolid/store";
 import { MEMBER_OF } from "./files.js";
-
-/** Inclusive lines of the current file. */
-export interface LineRange {
-  start: number;
-  end: number;
-}
 
 export interface ChangedFile {
   path: string;
@@ -21,8 +15,8 @@ export interface TestSelection {
 
 const WORD = /[\p{L}_$][\p{L}\p{N}_$]*/gu;
 /** A line that only brings names in or passes them on. */
-const IMPORT_LINE = /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:type\s+)?[*{]|(?:pub(?:\([^)]*\))?\s+)?use\s)/;
-const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|#(?![[!])|\/?\*|--)/;
+export const IMPORT_LINE = /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:type\s+)?[*{]|(?:pub(?:\([^)]*\))?\s+)?use\s)/;
+export const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|#(?![[!])|\/?\*|--)/;
 /** Members that callers outside the text of a program reach: the runtime, printing, sorting, operators. */
 const IMPLICIT = /^(?:constructor|new|__\w+__|to[A-Z]\w*|valueOf|then|next|return|throw|default|String|Error|Unwrap|Is|As|Len|Less|Swap|Push|Pop|Read|ReadFrom|ReadAt|ReadByte|Write|WriteTo|WriteString|WriteHeader|Flush|Hijack|Seek|Close|RoundTrip|ServeHTTP|(?:Un)?[Mm]arshal\w*|Scan|Value|Format|fmt|drop|from|into|try_from|deref|deref_mut|eq|cmp|partial_cmp|hash|clone|index|as_ref|borrow|poll|call|serialize|deserialize|setUp|tearDown|set_up|tear_down|has|ownKeys|deleteProperty|defineProperty|getOwnPropertyDescriptor|apply|construct|\w+Callback|handleEvent)$/;
 const USES = new Set(["calls", "renders", "references", "extends", "implements", "dispatches"]);
@@ -31,7 +25,7 @@ const DATA = /^(?:defines|removes|declares|maps_to_\w+)$/;
 const FILE_SCHEME = "file://";
 
 /** Prose in comments and strings names nothing. A string that is one word may, as in `target["name"]`. */
-function withoutProse(line: string): string {
+export function withoutProse(line: string): string {
   return line
     .replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, (s) => (/^.[\w$.:-]*.$/.test(s) ? s : " ".repeat(s.length)))
     .replace(/(^|\s)\/\/.*$/, "$1");

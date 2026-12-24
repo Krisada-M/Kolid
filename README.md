@@ -115,8 +115,10 @@ Nothing changes until you accept a rule with `--accept <id>`. Existing exception
 
 ```bash
 kolid impact Server.addRoute     # who is affected, with file and confidence
-kolid diff                       # impact of the current work
+kolid diff                       # risk of each symbol you edited
 ```
+
+When no call is linked, Kolid searches the repository for the name, templates such as `.svelte` included, and says what it found: who uses it, that only tests do, or that nothing does. `UNKNOWN` is left for names that many symbols share, with places to look.
 
 `kolid diff` also warns when a function you just wrote repeats one the repository has, and shows where the original is and how many callers it has. With `"duplicates": true` the warning is in `kolid check` too. It never blocks.
 
@@ -131,6 +133,8 @@ The MCP server (`kolid mcp`) has five read-only tools. `kolid_explore` returns t
 | SQL | tables, columns, policies, named queries | yes |
 | Prisma | models and columns | - |
 | JSON | keys | - |
+
+Kolid works next to tools that shorten command output, such as rtk. The write guard reads `rtk rm <file>` as `rm <file>`.
 
 ## GitHub Action
 
@@ -150,6 +154,7 @@ For agents without hooks, and for pull requests from people:
 - **Calls linked in other languages**, on projects not used to write the rules: Python 94.2% and 91.7% (rich, celery), Go 95.7% and 99.9% (gin, caddy), Rust 91.2% and 79.6% (fd, axum). [Method](evals/languages/README.md)
 - **Test selection:** keeps 99.1% to 99.9% of the tests that really run the edited function, measured with per-test coverage. In NestJS the average selection falls from 91 files to 47. [Method](evals/affected/README.md)
 - **Speed:** on two cores, 7,500 files (coder) are indexed in 38 s into 73 MB. After an edit there, `kolid diff` takes 1.7 s. [Details](docs/adr/0005-smaller-store-and-threads.md)
+- **Risk without linked callers:** `UNKNOWN` falls from 26-67% of functions, classes and constants to 1-11% in seven projects. With known calls hidden, the search still finds 98.9% to 100% of the files that make them. [Method](evals/risk/README.md)
 - **Not measured yet:** how much it reduces broken work by real agents. [The runner is ready](evals/agent/README.md)
 
 ## Limits
@@ -158,7 +163,7 @@ For agents without hooks, and for pull requests from people:
 - The gate is a guardrail, not a sandbox. After `hooks.stopMaxRetries` blocks (2 by default) the agent may stop.
 - An agent that sets out to forge the test record can do it. `kolid verify` in CI is the check that counts.
 - Test selection can miss code that nothing in the source names, such as code a compiler generates. Run the full suite in CI.
-- Rust code that leans on traits for foreign types, as in axum, has more missing links than the rest. A symbol with no linked callers is reported as `UNKNOWN`, never as unused.
+- Rust code that leans on traits for foreign types, as in axum, has more missing links than the rest. A symbol with no linked callers is judged by who uses its name, marked `name_match`. It stays `UNKNOWN` when many symbols share the name.
 - `kolid verify` runs `proof.command` from `kolid.json`. Use it in repositories you trust, like any test script.
 
 ## Development

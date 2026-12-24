@@ -7,8 +7,8 @@ description: Core Kolid MCP & Control Plane guide (TS, Rust, SQL, JSON). Use to 
 
 ## 5 Read-Only MCP Tools
 - `kolid_explore` (`query` or `filePath`) — Name symbols to get source, callers, callees and the call path between them in one call. Other words search; `filePath` returns an outline.
-- `kolid_impact` (`target`, `maxDepth`) — Reverse blast radius with `provenance`/`confidence` and honest `risk: "UNKNOWN"`.
-- `kolid_diff` () — Working-tree delta impact vs. Base Store, and removed tables or columns that code still uses.
+- `kolid_impact` (`target`, `maxDepth`) — Reverse blast radius with `provenance`/`confidence`. Hops marked `name_match` use the name but are not proven callers: read them. `risk: "UNKNOWN"` means many symbols share the name; the note says where to look.
+- `kolid_diff` () — Risk of each symbol you edited, and removed tables or columns that code still uses.
 - `kolid_check` () — Architectural cycle detection & SARIF ratchet gate.
 - `kolid_status` () — Base vs. Delta counts, tombstones, and failed parses.
 

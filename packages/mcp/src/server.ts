@@ -8,11 +8,18 @@ import {
   findDuplicateHelpers,
   exploreSymbols,
   formatFileSkeleton,
+  isCodeSymbol,
+  wordOf,
 } from "@kolid/analyze";
 import {
+  changedLines,
+  findMentions,
   listDirtyPaths,
   listTrackedFiles,
+  readBaseStoreSha,
   UnifiedReadView,
+  type Mention,
+  type StoredNodeRow,
   type StoreCoverageSummary,
 } from "@kolid/store";
 
@@ -39,7 +46,7 @@ export const KOLID_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "kolid_impact",
     description:
-      "Compute bounded reverse blast radius with provenance/confidence on every edge and honest UNKNOWN risk.",
+      "Compute bounded reverse blast radius with provenance/confidence on every edge and risk. Without linked callers it lists who uses the name (`name_match`); UNKNOWN means several symbols share it.",
     readOnlyHint: true,
   },
   {
@@ -72,6 +79,40 @@ export interface McpToolResponse {
   text: string;
   structuredContent: Record<string, unknown>;
   isError?: boolean | undefined;
+}
+
+/** Symbols a diff judges, worst first. */
+const MAX_EDITED = 40;
+const RISK_ORDER = ["HIGH", "UNKNOWN", "MEDIUM", "LOW"];
+
+/** Searches the repository's text for a word; `ahead` are fetched together with the first. */
+function mentionsIn(root: string, ahead: readonly string[] = []): (word: string) => readonly Mention[] | undefined {
+  const known = new Map<string, readonly Mention[] | undefined>();
+  return (word) => {
+    if (!known.has(word)) {
+      const wanted = [...new Set([word, ...ahead])].filter((w) => !known.has(w)).slice(0, 200);
+      const found = findMentions(root, wanted);
+      for (const w of wanted) known.set(w, found?.get(w));
+    }
+    return known.get(word);
+  };
+}
+
+/** The innermost symbols around changed lines; every symbol of a new file. */
+function editedSymbols(view: UnifiedReadView, root: string, base: string | undefined, changes: ReturnType<UnifiedReadView["getDeltaChanges"]>): StoredNodeRow[] {
+  const lines = base === undefined ? undefined : changedLines(root, base);
+  const found = new Map<string, StoredNodeRow>();
+  for (const { filePath, status } of changes) {
+    if (status === "deleted") continue;
+    const nodes = view.getNodesInFile(filePath);
+    const ranges = lines?.get(filePath);
+    const innermost = (from: number, to: number): StoredNodeRow[] => {
+      const touched = nodes.filter((n) => n.startLine <= to && from <= n.endLine);
+      return touched.filter((n) => !touched.some((m) => m !== n && m.startLine >= n.startLine && m.endLine <= n.endLine && m.endLine - m.startLine < n.endLine - n.startLine));
+    };
+    for (const n of ranges === undefined ? nodes : ranges.flatMap((r) => innermost(r.start, r.end))) found.set(n.symbolUri, n);
+  }
+  return [...found.values()];
 }
 
 function assertSafeRelativePath(worktreeRoot: string, userPath: string): string {
@@ -163,7 +204,7 @@ export function invokeKolidMcpTool(
       case "kolid_impact": {
         const target = typeof args["target"] === "string" ? args["target"] : "";
         const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : 4;
-        const impact = computeReverseImpact(view, target, { maxDepth });
+        const impact = computeReverseImpact(view, target, { maxDepth, mentions: mentionsIn(ctx.worktreeRoot) });
         const lines = [
           `Target: ${impact.targetUri}`,
           `Risk: ${impact.risk}${impact.riskNote !== undefined ? ` — ${impact.riskNote}` : ""}`,
@@ -182,18 +223,14 @@ export function invokeKolidMcpTool(
       case "kolid_diff": {
         const changes = view.getDeltaChanges();
         const changedFiles = changes.map((c) => c.filePath);
-        const impactedTargets: Array<{ filePath: string; risk: string; hopCount: number }> = [];
-        for (const filePath of changedFiles.slice(0, 20)) {
-          const nodes = view.getNodesInFile(filePath);
-          for (const n of nodes.slice(0, 5)) {
-            const imp = computeReverseImpact(view, n.symbolUri, { maxDepth: 2, maxNodes: 20 });
-            impactedTargets.push({
-              filePath,
-              risk: imp.risk,
-              hopCount: imp.hops.length,
-            });
-          }
-        }
+        const edited = editedSymbols(view, ctx.worktreeRoot, readBaseStoreSha(ctx.baseDbPath), changes);
+        const mentions = mentionsIn(ctx.worktreeRoot, edited.filter((n) => view.getIncomingEdges(n.symbolUri).length === 0).map(wordOf));
+        const impactedTargets = edited.slice(0, MAX_EDITED).flatMap((n) => {
+          const imp = computeReverseImpact(view, n.symbolUri, { maxDepth: 2, maxNodes: 20, mentions });
+          // A setting that no code reads affects nothing worth a line.
+          if (imp.hops.length === 0 && !isCodeSymbol(n)) return [];
+          return [{ filePath: n.filePath, symbol: n.symbolUri, risk: imp.risk, hopCount: imp.hops.length, riskNote: imp.riskNote }];
+        }).sort((a, b) => RISK_ORDER.indexOf(a.risk) - RISK_ORDER.indexOf(b.risk));
         const broken = findBrokenContracts(view);
         const duplicates = findDuplicateHelpers(view, {
           read: (path) => {
@@ -207,11 +244,12 @@ export function invokeKolidMcpTool(
           added: added.symbolUri, filePath: added.filePath, line: added.startLine, original: original.symbolUri, callers,
           originalAt: `${original.filePath}:${original.startLine}`,
         }));
-        const truncated = changedFiles.length > 20;
+        const truncated = changedFiles.length > 20 || edited.length > MAX_EDITED;
         const text = [
           `Changed files in delta overlay: ${changedFiles.length} (truncated=${String(truncated)})`,
           ...changes.slice(0, 20).map((c) => `  ${c.status.padEnd(8)} ${c.filePath}`),
-          ...impactedTargets.map((t) => `  - ${t.filePath}: risk=${t.risk}, upstream=${t.hopCount}`),
+          ...(edited.length > 0 ? [`Edited symbols: ${edited.length}`] : []),
+          ...impactedTargets.map((t) => `  - ${t.symbol.replace(/^\w+:\/\//, "")}: risk=${t.risk}, upstream=${t.hopCount}${t.riskNote === undefined ? "" : t.risk === "UNKNOWN" || t.hopCount === 0 ? ` (${t.riskNote.replace(/\.$/, "")})` : " (by name)"}`),
           ...(broken.length > 0 ? [`Broken contracts: ${broken.length}`] : []),
           ...broken.slice(0, 50).map(
             (b) =>
