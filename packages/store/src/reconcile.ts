@@ -1,24 +1,27 @@
 import { execFileSync } from "node:child_process";
-import type { Stats } from "node:fs";
+import { readFileSync, type Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DomainExtractContext, ExtractedFileResult, RepoFiles } from "@kolid/kernel/graph-types";
-import { GRAPH_VERSION } from "./schema.js";
-import { commitFiles, listGitTreeBlobs, readGitBlobs } from "./git-files.js";
+import { FINISH_BULK_SQL, GRAPH_VERSION } from "./schema.js";
+import { commitFiles, listGitTreeBlobs, readGitBlobs, type GitTreeBlob } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
   openReadOnlyDb,
   openWritableDb,
   readStoreMeta,
   runImmediateTransaction,
+  startBulkLoad,
   type SqliteDatabase,
 } from "./sqlite-compat.js";
 import {
+  deleteBorrowedEdges,
   deleteFileArtifacts,
   queryExports,
   retryUnresolvedRefs,
   upsertExtractedFile,
   type ResolveModuleFn,
+  type UriIds,
 } from "./writer.js";
 
 export type ExtractFileFn = (
@@ -126,6 +129,14 @@ function upsertGraphMeta(db: SqliteDatabase, key: string, value: string): void {
 /** A hub file can have thousands of importers; past this many, `kolid index` is the better tool. */
 const MAX_DEPENDENTS = 500;
 
+function defaultExport(root: string, path: string): boolean {
+  try {
+    return /\bexport\s+default\b|\bmodule\.exports\s*=/.test(readFileSync(resolve(root, path), "utf8"));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * An unchanged file can link differently once a file it imports gains, loses or moves a symbol.
  * Such files are parsed again into the overlay. They are listed in `graph_meta`, not `delta_files`,
@@ -137,17 +148,33 @@ async function refreshDependents(
   baseDb: SqliteDatabase,
   deltaDb: SqliteDatabase,
 ): Promise<void> {
-  const symbols = (db: SqliteDatabase, path: string): string =>
-    db
-      .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ? ORDER BY uri")
-      .all(path)
-      .map((r) => String(r["uri"]))
-      .join("\n");
+  const symbols = (db: SqliteDatabase, path: string): Set<string> =>
+    new Set(
+      db
+        .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ?")
+        .all(path)
+        .map((r) => String(r["uri"])),
+    );
   const edited = deltaDb.prepare("SELECT relative_path FROM delta_files").all().map((r) => String(r["relative_path"]));
-  const reshaped = edited.filter((path) => symbols(baseDb, path) !== symbols(deltaDb, path));
+  /** Names that came or went. */
+  const names = new Set<string>();
+  /** Files whose importers can change without naming any of them. */
+  const unnamed = new Set<string>();
+  const reshaped = edited.filter((path) => {
+    const before = symbols(baseDb, path);
+    const after = symbols(deltaDb, path);
+    const changed = [...[...before].filter((uri) => !after.has(uri)), ...[...after].filter((uri) => !before.has(uri))];
+    if (changed.length === 0) return false;
+    // Imports of a file that is gone lead nowhere, and a default export goes by any name the importer likes.
+    if (after.size === 0 || defaultExport(root, path)) unnamed.add(path);
+    for (const uri of changed) names.add(uri.slice(Math.max(uri.lastIndexOf("."), uri.lastIndexOf("#")) + 1));
+    return true;
+  });
 
   const editedSet = new Set(edited);
   const dependents = new Set<string>();
+  /** Read again whatever they mention. */
+  const always = new Set<string>();
   const importersOf = [baseDb, deltaDb].map((db) =>
     db.prepare(
       `SELECT DISTINCT f.relative_path AS path, e.kind AS kind FROM edges e JOIN files f ON f.id = e.file_id
@@ -158,13 +185,16 @@ async function refreshDependents(
   const groupsOf = [baseDb, deltaDb].map((db) => db.prepare("SELECT DISTINCT target_uri AS uri FROM edges WHERE source_uri = ? AND kind = 'member_of'"));
   const seen = new Set(reshaped);
   const queue = [...reshaped];
-  while (queue.length > 0 && dependents.size < MAX_DEPENDENTS) {
-    const target = `file://${queue.pop() as string}`;
+  while (queue.length > 0) {
+    const from = queue.pop() as string;
+    const target = `file://${from}`;
     const targets = [target, ...groupsOf.flatMap((q) => q.all(target)).map((r) => String(r["uri"]))];
-    for (const row of importersOf.flatMap((q) => targets.flatMap((uri) => q.all(uri)))) {
+    for (const row of importersOf.flatMap((q) => targets.flatMap((uri) => q.all(uri).map((r): Record<string, unknown> => ({ ...r, direct: uri === target }))))) {
       const path = String(row["path"]);
       if (!editedSet.has(path)) dependents.add(path);
       // A barrel passes the change on to whoever imports the barrel.
+      if (row["kind"] === "reexports" || (row["direct"] === true && unnamed.has(from))) always.add(path);
+      if (row["kind"] === "reexports" && unnamed.has(from)) unnamed.add(path);
       if (row["kind"] === "reexports" && !seen.has(path)) {
         seen.add(path);
         queue.push(path);
@@ -173,14 +203,18 @@ async function refreshDependents(
   }
 
   const parsed: Array<{ extracted: ExtractedFileResult; hash: string; size: number }> = [];
-  for (const path of [...dependents].slice(0, MAX_DEPENDENTS)) {
+  for (const path of dependents) {
+    if (parsed.length >= MAX_DEPENDENTS) break;
     let buf: Buffer;
     try {
       buf = await readFile(resolve(root, path));
     } catch {
       continue;
     }
-    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText: buf.toString("utf8"), sizeBytes: buf.length });
+    const sourceText = buf.toString("utf8");
+    // Links are found by name, so a file that has none of the names keeps the ones it has.
+    if (!always.has(path) && ![...names].some((name) => sourceText.includes(name))) continue;
+    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText, sizeBytes: buf.length });
     if (extracted !== undefined) parsed.push({ extracted, hash: hashContent(buf), size: buf.length });
   }
 
@@ -438,9 +472,7 @@ export async function reconcileWorktree(
     runImmediateTransaction(deltaDb, () => {
       // Drop them before re-parsing: a stale one would also shadow the caller's own identical edge.
       if (changed) {
-        deltaDb.exec(
-          "DELETE FROM edges WHERE source_file_path <> (SELECT relative_path FROM files WHERE files.id = edges.file_id)",
-        );
+        deleteBorrowedEdges(deltaDb);
       }
 
       for (const { path, inBase } of toRebase) {
@@ -571,7 +603,47 @@ interface BaseSourceFile {
   oid?: string | undefined;
 }
 
-const GIT_BLOB_CHUNK = 256;
+/** What reading one file gave; undefined when it is too large, binary or of no known kind. */
+export interface ExtractedSource {
+  extracted: ExtractedFileResult;
+  contentHash: string;
+  sizeBytes: number;
+}
+
+export type ExtractSourcesFn = (sources: readonly GitTreeBlob[]) => Promise<Array<ExtractedSource | undefined>>;
+
+async function extractBuffer(
+  root: string,
+  relativePath: string,
+  buf: Buffer | undefined,
+  extractFile: ExtractFileFn,
+  files: RepoFiles | undefined,
+): Promise<ExtractedSource | undefined> {
+  if (buf === undefined || isBinaryBuffer(buf)) return undefined;
+  const extracted = await extractFile({ repoRoot: root, relativePath, sourceText: buf.toString("utf8"), sizeBytes: buf.length, files });
+  return extracted === undefined ? undefined : { extracted, contentHash: hashContent(buf), sizeBytes: buf.length };
+}
+
+/** Reads files of one commit; `blobs` is everything in it. Keeps what it learns for the next call. */
+export function createCommitExtractor(root: string, blobs: readonly GitTreeBlob[], extractFile: ExtractFileFn): ExtractSourcesFn {
+  const files = commitFiles(root, blobs);
+  return async (sources) => {
+    const contents = await readGitBlobs(root, sources.map((s) => s.oid));
+    const out: Array<ExtractedSource | undefined> = [];
+    for (const { path, oid } of sources) out.push(await extractBuffer(root, path, contents.get(oid), extractFile, files));
+    return out;
+  };
+}
+
+/** Threads that read files of one commit. */
+export interface ExtractWorkers {
+  size: number;
+  extract: ExtractSourcesFn;
+  close(): Promise<void>;
+}
+
+/** Files handed out at a time: enough to share what neighbours have in common, few enough to keep every worker busy. */
+const CHUNK_FILES = 64;
 
 /**
  * Full build of a Base Store (used by `kolid index`).
@@ -591,6 +663,12 @@ export async function buildBaseStore(options: {
   ignoreDirs?: readonly string[] | undefined;
   maxFileBytes?: number | undefined;
   onProgress?: ((event: IndexProgressEvent) => void) | undefined;
+  /** Whether any pack reads this path; content of the others is not fetched. */
+  handles?: ((relativePath: string) => boolean) | undefined;
+  /** Threads for `count` files of a commit, or undefined to read them here. */
+  startWorkers?: ((count: number, blobs: readonly GitTreeBlob[]) => ExtractWorkers | undefined) | undefined;
+  /** Loads what `resolveModule` needs, since workers did the reading. */
+  loadResolvers?: ((relativePaths: readonly string[]) => Promise<void>) | undefined;
 }): Promise<{ indexedFiles: number; failedFiles: number; retriedRefs: number }> {
   const root = resolve(options.repoRoot);
   const maxFileBytes = options.maxFileBytes ?? 2 * 1024 * 1024;
@@ -613,14 +691,16 @@ export async function buildBaseStore(options: {
   const sources: BaseSourceFile[] = [];
   /** What a commit build may consult besides the file being parsed; disk builds leave it unset. */
   let files: RepoFiles | undefined;
+  let blobs: GitTreeBlob[] | undefined;
   if (fromGit) {
-    const blobs = listGitTreeBlobs(root, options.baseSha!);
+    blobs = listGitTreeBlobs(root, options.baseSha!);
     if (blobs === undefined) {
       throw new Error(`Cannot read Git tree for base ${options.baseSha!} in ${root}`);
     }
     files = commitFiles(root, blobs);
     for (const blob of blobs) {
       if (blob.path.split("/").some((segment) => ignoreSet.has(segment))) continue;
+      if (options.handles?.(blob.path) === false || blob.sizeBytes > maxFileBytes) continue;
       sources.push({ relPath: blob.path, sizeBytes: blob.sizeBytes, mtimeMs: 0, oid: blob.oid });
     }
   } else {
@@ -648,76 +728,56 @@ export async function buildBaseStore(options: {
   }
   emitProgress?.({ phase: "discover", completed: sources.length, total: sources.length });
 
-  const extractedList: Array<{
-    extracted: ExtractedFileResult;
-    contentHash: string;
-    mtimeMs: number;
-    sizeBytes: number;
-  }> = [];
-
   let totalNodes = 0;
   let totalEdges = 0;
   const totalFiles = sources.length;
-  const BATCH_SIZE = 16;
-  let blobCache = new Map<string, Buffer>();
-  let blobCacheEnd = 0;
-
-  for (let batchStart = 0; batchStart < totalFiles; batchStart += BATCH_SIZE) {
-    if (fromGit && batchStart >= blobCacheEnd) {
-      blobCacheEnd = batchStart + GIT_BLOB_CHUNK;
-      const chunk = sources
-        .slice(batchStart, blobCacheEnd)
-        .filter((s) => s.sizeBytes <= maxFileBytes);
-      blobCache = await readGitBlobs(root, chunk.map((s) => s.oid!));
+  const results: Array<ExtractedSource | undefined> = new Array<undefined>(totalFiles);
+  let completed = 0;
+  let indexed = 0;
+  const done = (at: number, item: ExtractedSource | undefined): void => {
+    results[at] = item;
+    completed++;
+    if (item !== undefined) {
+      indexed++;
+      totalNodes += item.extracted.nodes.length;
+      totalEdges += item.extracted.edges.length;
     }
-    const batch = sources.slice(batchStart, batchStart + BATCH_SIZE);
-    const batchResults = await Promise.all(
-      batch.map(async (source) => {
-        const relPath = source.relPath;
-        if (source.sizeBytes > maxFileBytes) return { relPath, item: undefined };
-        const buf =
-          source.oid !== undefined ? blobCache.get(source.oid) : await readFile(resolve(root, relPath));
-        if (buf === undefined || isBinaryBuffer(buf)) return { relPath, item: undefined };
-        const extracted = await options.extractFile({
-          repoRoot: root,
-          relativePath: relPath,
-          sourceText: buf.toString("utf8"),
-          sizeBytes: buf.length,
-          files,
-        });
-        if (extracted === undefined) return { relPath, item: undefined };
-        return {
-          relPath,
-          item: {
-            extracted,
-            contentHash: hashContent(buf),
-            mtimeMs: source.mtimeMs,
-            sizeBytes: buf.length,
-          },
-        };
-      }),
-    );
-
-    for (let i = 0; i < batchResults.length; i++) {
-      const res = batchResults[i]!;
-      const completed = batchStart + i + 1;
-      if (res.item !== undefined) {
-        totalNodes += res.item.extracted.nodes.length;
-        totalEdges += res.item.extracted.edges.length;
-        extractedList.push(res.item);
+    emitProgress?.({
+      phase: "extract",
+      completed,
+      total: totalFiles,
+      currentPath: sources[at]?.relPath,
+      domainId: item?.extracted.domainId,
+      indexedFiles: indexed,
+      nodesCount: totalNodes,
+      edgesCount: totalEdges,
+    });
+  };
+  if (blobs !== undefined) {
+    const workers = options.startWorkers?.(totalFiles, blobs);
+    const extract = workers?.extract ?? createCommitExtractor(root, blobs, options.extractFile);
+    let next = 0;
+    const work = async (): Promise<void> => {
+      while (next < totalFiles) {
+        const start = next;
+        next += CHUNK_FILES;
+        const chunk = sources.slice(start, next).map((s) => ({ path: s.relPath, oid: s.oid!, sizeBytes: s.sizeBytes }));
+        (await extract(chunk)).forEach((item, i) => done(start + i, item));
       }
-      emitProgress?.({
-        phase: "extract",
-        completed,
-        total: totalFiles,
-        currentPath: res.relPath,
-        domainId: res.item?.extracted.domainId,
-        indexedFiles: extractedList.length,
-        nodesCount: totalNodes,
-        edgesCount: totalEdges,
-      });
+    };
+    try {
+      await Promise.all(Array.from({ length: workers?.size ?? 1 }, work));
+    } finally {
+      await workers?.close();
+    }
+  } else {
+    for (const [at, source] of sources.entries()) {
+      const buf = source.sizeBytes > maxFileBytes ? undefined : await readFile(resolve(root, source.relPath));
+      done(at, await extractBuffer(root, source.relPath, buf, options.extractFile, undefined));
     }
   }
+  const extractedList = results.flatMap((item, at) => (item === undefined ? [] : [{ ...item, mtimeMs: sources[at]!.mtimeMs }]));
+  await options.loadResolvers?.(extractedList.filter((e) => e.extracted.unresolvedRefs.length > 0).map((e) => e.extracted.relativePath));
 
   emitProgress?.({
     phase: "commit",
@@ -735,22 +795,19 @@ export async function buildBaseStore(options: {
     let retriedRefs = 0;
 
     runImmediateTransaction(db, () => {
-      // A rebuild replaces the snapshot: drop rows for paths no longer part of it.
-      const keep = new Set(extractedList.map((entry) => entry.extracted.relativePath));
-      for (const row of db.prepare("SELECT relative_path FROM files").all()) {
-        const relPath = String(row["relative_path"]);
-        if (!keep.has(relPath)) deleteFileArtifacts(db, relPath);
-      }
-
+      // A rebuild replaces the snapshot as a whole.
+      startBulkLoad(db);
+      const ids: UriIds = new Map();
       for (const entry of extractedList) {
         if (entry.extracted.parseStatus === "failed") failedFiles++;
-        upsertExtractedFile(db, entry.extracted, {
-          contentHash: entry.contentHash,
-          mtimeMs: entry.mtimeMs,
-          sizeBytes: entry.sizeBytes,
-          nowMs,
-        });
+        upsertExtractedFile(
+          db,
+          entry.extracted,
+          { contentHash: entry.contentHash, mtimeMs: entry.mtimeMs, sizeBytes: entry.sizeBytes, nowMs },
+          ids,
+        );
       }
+      db.exec(FINISH_BULK_SQL);
       retriedRefs = retryUnresolvedRefs(
         db,
         queryExports(db),

@@ -29,6 +29,8 @@ export interface KolidProofConfig {
   /** Test command; `{files}` becomes the affected test files, `{dirs}` their directories. */
   command: string;
   testGlobs?: string[] | undefined;
+  /** Which tests `kolid verify` runs: all that reach an edited file (default), or only an edited function. */
+  selection?: "file" | "symbol" | undefined;
 }
 
 export interface KolidStyleConfig {
@@ -113,7 +115,7 @@ const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
 const STYLE_KEYS = new Set(["preset", "naming", "exports", "constraints", "architecture"]);
 const STYLE_NAMING_KEYS = new Set(["files", "overrides"]);
-const PROOF_KEYS = new Set(["command", "testGlobs"]);
+const PROOF_KEYS = new Set(["command", "testGlobs", "selection"]);
 const STYLE_EXPORT_KEYS = new Set(["forbidDefaultExport", "allowDefaultExportGlobs"]);
 const STYLE_CONSTRAINT_KEYS = new Set(["forbidAny", "preferNodeProtocol", "noConsoleLog", "maxFileLines", "allowAnyInTests", "maxFunctionLines", "maxNesting", "maxParams"]);
 const CONSTRAINT_RANGES = { maxFileLines: [20, 5000], maxFunctionLines: [5, 1000], maxNesting: [1, 20], maxParams: [1, 20] } as const;
@@ -340,6 +342,10 @@ export function validateKolidConfig(
       const globs = raw.proof.testGlobs;
       if (globs !== undefined && (!Array.isArray(globs) || !globs.every((g) => typeof g === "string"))) {
         errors.push('"proof.testGlobs" must be an array of strings');
+      }
+      const selection = raw.proof.selection;
+      if (selection !== undefined && selection !== "file" && selection !== "symbol") {
+        errors.push('"proof.selection" must be "file" or "symbol"');
       }
     }
   }

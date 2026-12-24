@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Provenance } from "@kolid/kernel/graph-types";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
-import { GRAPH_VERSION } from "./schema.js";
+import { GRAPH_VERSION, PROVENANCES } from "./schema.js";
 import { openReadOnlyDb, readStoreMeta, type SqliteDatabase } from "./sqlite-compat.js";
 
 export interface StoredNodeRow {
@@ -102,12 +102,13 @@ function toNodeRow(r: Record<string, unknown>): StoredNodeRow {
   };
 }
 
-const BY_KIND = `
+const ALL_EDGES = `
   SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
   FROM edges e
   JOIN files f ON f.id = e.file_id
-  WHERE e.kind = ?
 `;
+
+const BY_KIND = `${ALL_EDGES} WHERE e.kind = ?`;
 
 /**
  * UnifiedReadView merges a read-only Base Store with an optional Worktree Delta Overlay
@@ -298,11 +299,42 @@ export class UnifiedReadView {
 
   /** The whole graph in memory, for walks that would otherwise run a query per step. */
   loadGraph(): { nodes: StoredNodeRow[]; edges: StoredEdgeRow[] } {
-    const edges = this.queryEdges(
-      `SELECT e.source_uri, e.target_uri, e.kind, COALESCE(e.source_file_path, f.relative_path) AS relative_path, e.line, e.col, e.provenance, e.confidence
-         FROM edges e JOIN files f ON f.id = e.file_id`,
-      [],
-    );
+    const edges: StoredEdgeRow[] = [];
+    const inDelta = new Set<string>();
+    // Names are looked up here once each, instead of joined to every row.
+    const collectEdges = (db: SqliteDatabase, isBase: boolean): void => {
+      const names = (table: string, column: string): Map<number, string> =>
+        new Map(db.prepare(`SELECT id, ${column} AS name FROM ${table}`).all().map((r) => [Number(r["id"]), String(r["name"])]));
+      const uris = names("uris", "uri");
+      const paths = names("files", "relative_path");
+      for (const r of db.prepare("SELECT source_id, target_id, kind_id, line, col, file_id, source_file_path, provenance, confidence FROM edge_rows").all()) {
+        const filePath = (r["source_file_path"] as string | null) ?? paths.get(r["file_id"] as number) ?? "";
+        if (isBase && this.tombstones.has(filePath)) continue;
+        const line = r["line"] as number;
+        const col = r["col"] as number;
+        const edge: StoredEdgeRow = {
+          sourceUri: uris.get(r["source_id"] as number) ?? "",
+          targetUri: uris.get(r["target_id"] as number) ?? "",
+          kind: uris.get(r["kind_id"] as number) ?? "",
+          filePath,
+          line: line < 0 ? null : line,
+          col: col < 0 ? null : col,
+          provenance: PROVENANCES[r["provenance"] as number] as Provenance,
+          confidence: r["confidence"] as number,
+        };
+        if (this.deltaDb !== undefined && (!isBase || inDelta.size > 0)) {
+          const key = `${edge.sourceUri}|${edge.targetUri}|${edge.kind}|${line}|${col}`;
+          if (!isBase) inDelta.add(key);
+          else if (inDelta.has(key)) continue;
+        }
+        edges.push(edge);
+      }
+    };
+    if (this.isOutdated()) edges.push(...this.queryEdges(ALL_EDGES, []));
+    else {
+      if (this.deltaDb !== undefined) collectEdges(this.deltaDb, false);
+      collectEdges(this.baseDb, true);
+    }
     const nodes: StoredNodeRow[] = [];
     const collect = (db: SqliteDatabase, applyTombstone: boolean): void => {
       const rows = db

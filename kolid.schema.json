@@ -223,6 +223,11 @@
         "testGlobs": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "selection": {
+          "enum": ["file", "symbol"],
+          "default": "file",
+          "description": "Tests that kolid verify runs: all that reach an edited file, or only those that reach an edited function."
         }
       }
     }

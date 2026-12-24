@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { selectTestFiles } from "@kolid/analyze";
+import { affectedFiles, selectTestFiles } from "@kolid/analyze";
 import type { KolidProofConfig } from "@kolid/harness";
 import { globToRegExp } from "@kolid/harness/policy";
 import type { UnifiedReadView } from "@kolid/store";
@@ -13,7 +13,8 @@ const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**
 /** Files per invocation, to stay below the platform's command-line limit. */
 const FILES_PER_RUN = 200;
 
-function selectTests(view: UnifiedReadView, changed: readonly string[], proof: KolidProofConfig, paths: ResolvedWorktreeStorePaths): string[] {
+/** By file adds the tests that only load an edited file, since following functions can miss a call. */
+function selectTests(view: UnifiedReadView, changed: readonly string[], proof: KolidProofConfig, paths: ResolvedWorktreeStorePaths, by: "file" | "symbol"): string[] {
   const root = paths.worktreeRoot;
   const read = (path: string): string | undefined => {
     try {
@@ -23,7 +24,10 @@ function selectTests(view: UnifiedReadView, changed: readonly string[], proof: K
     }
   };
   const globs = (proof.testGlobs ?? DEFAULT_TEST_GLOBS).map(globToRegExp);
-  return [...selectTestFiles(view, changedRanges(paths, changed), { read, isTest: (f) => globs.some((g) => g.test(f)) })]
+  const isTest = (f: string): boolean => globs.some((g) => g.test(f));
+  const tests = new Set(selectTestFiles(view, changedRanges(paths, changed), { read, isTest }));
+  if (by === "file") for (const f of affectedFiles(view, changed)) if (isTest(f)) tests.add(f);
+  return [...tests]
     .filter((f) => lstatSync(join(root, f), { throwIfNoEntry: false })?.isFile() === true)
     .sort();
 }
@@ -35,11 +39,11 @@ function expand(command: string, files: readonly string[]): string {
   return command.replaceAll("{files}", files.map(quote).join(" ")).replaceAll("{dirs}", dirs.map(quote).join(" "));
 }
 
-export async function runAffectedCommand(cwd: string, options: { json: boolean }): Promise<number> {
+export async function runAffectedCommand(cwd: string, options: { json: boolean; byFile: boolean }): Promise<number> {
   return withCurrentGraph(cwd, (view, paths) => {
     const { changed } = fingerprint(paths);
     const proof = paths.config?.proof ?? { command: "" };
-    const tests = selectTests(view, changed, proof, paths);
+    const tests = selectTests(view, changed, proof, paths, options.byFile ? "file" : "symbol");
     process.stdout.write(options.json ? `${JSON.stringify({ changed, tests }, null, 2)}\n` : tests.map((t) => `${t}\n`).join(""));
     return 0;
   });
@@ -53,7 +57,7 @@ export async function runVerifyCommand(cwd: string): Promise<number> {
       return 1;
     }
     const before = fingerprint(paths);
-    const files = selectTests(view, before.changed, proof, paths);
+    const files = selectTests(view, before.changed, proof, paths, proof.selection ?? "file");
     let exitCode = 0;
     if (files.length === 0) {
       process.stdout.write("[kolid verify] No test reaches the changed files, so nothing ran.\n");

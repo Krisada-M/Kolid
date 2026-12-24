@@ -3,7 +3,6 @@ export {
   hashContent,
   hashPathKey,
   isBinaryBuffer,
-  splitIdentifierSegments,
   toCanonicalPosixPath,
 } from "./hash.js";
 
@@ -27,9 +26,11 @@ export {
 } from "./writer.js";
 export type { ExportedSymbol, ResolveModuleFn, WriteFileRecordMeta } from "./writer.js";
 
-export { buildBaseStore, reconcileWorktree } from "./reconcile.js";
+export { buildBaseStore, createCommitExtractor, reconcileWorktree } from "./reconcile.js";
 export type {
+  ExtractedSource,
   ExtractFileFn,
+  ExtractWorkers,
   IndexProgressEvent,
   IndexProgressPhase,
   ReconcileOptions,

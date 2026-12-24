@@ -26,6 +26,8 @@ const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|#(?![[!])|\/?\*|--)/;
 /** Members that callers outside the text of a program reach: the runtime, printing, sorting, operators. */
 const IMPLICIT = /^(?:constructor|new|__\w+__|to[A-Z]\w*|valueOf|then|next|return|throw|default|String|Error|Unwrap|Is|As|Len|Less|Swap|Push|Pop|Read|ReadFrom|ReadAt|ReadByte|Write|WriteTo|WriteString|WriteHeader|Flush|Hijack|Seek|Close|RoundTrip|ServeHTTP|(?:Un)?[Mm]arshal\w*|Scan|Value|Format|fmt|drop|from|into|try_from|deref|deref_mut|eq|cmp|partial_cmp|hash|clone|index|as_ref|borrow|poll|call|serialize|deserialize|setUp|tearDown|set_up|tear_down|has|ownKeys|deleteProperty|defineProperty|getOwnPropertyDescriptor|apply|construct|\w+Callback|handleEvent)$/;
 const USES = new Set(["calls", "renders", "references", "extends", "implements", "dispatches"]);
+/** Files that only have these describe data and run nothing. */
+const DATA = /^(?:defines|removes|declares|maps_to_\w+)$/;
 const FILE_SCHEME = "file://";
 
 /** Prose in comments and strings names nothing. A string that is one word may, as in `target["name"]`. */
@@ -60,6 +62,46 @@ function runsOnLoad(unit: Unit, text: readonly string[]): boolean {
   return /[\w$>)\]]\s*(?:\(|`)/.test((value.split("=>")[0] ?? "").replace(/\b(?:function|if|for|while|switch|catch)\b\s*\w*\s*\(/g, ""));
 }
 
+const isSpace = (c: number): boolean => c === 32 || c === 9 || c === 13;
+const isDigit = (c: number): boolean => c >= 48 && c <= 57;
+const isLetter = (c: number): boolean => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36 || c >= 128;
+
+/**
+ * Each word of a line and how it is reached. Runs over every line of the repository, so it reads
+ * characters instead of matching patterns.
+ *
+ * `member`: read from an object, by destructuring, or by a computed key. `plain`: no dot before it.
+ * `object`: the name before the dot.
+ */
+function eachWord(text: string, visit: (word: string, member: boolean, plain: boolean, object: string | undefined) => void): void {
+  if (BLANK_OR_COMMENT.test(text)) return;
+  const code = /["']|\/\//.test(text) ? withoutProse(text) : text;
+  for (let i = 0; i < code.length; i++) {
+    if (!isLetter(code.charCodeAt(i))) continue;
+    const start = i;
+    while (i < code.length && (isLetter(code.charCodeAt(i)) || isDigit(code.charCodeAt(i)))) i++;
+    // `this.#field` names `field`.
+    const edge = code[start - 1] === "#" ? start - 1 : start;
+    let b = edge - 1;
+    while (b >= 0 && isSpace(code.charCodeAt(b))) b--;
+    const before = code[b];
+    let dotted = false;
+    let object: string | undefined;
+    if ((before === "." && b > 0 && code[b - 1] !== ".") || (before === ":" && code[b - 1] === ":")) {
+      dotted = true;
+      let o = before === ":" || code[b - 1] === "?" ? b - 2 : b - 1;
+      while (o >= 0 && isSpace(code.charCodeAt(o))) o--;
+      const end = o + 1;
+      while (o >= 0 && (isLetter(code.charCodeAt(o)) || isDigit(code.charCodeAt(o)))) o--;
+      let from = o + 1;
+      while (from < end && isDigit(code.charCodeAt(from))) from++;
+      if (from < end) object = code.slice(from, end);
+    }
+    const quoted = b === edge - 1 && (before === '"' || before === "'" || before === "`");
+    visit(code.slice(start, i), dotted || b < 0 || quoted || before === "{" || before === ",", !dotted, object);
+  }
+}
+
 const bare = (name: string): string => name.replace(/^#/, "");
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -81,13 +123,16 @@ interface Unit {
   /** A member written in another file than its type. */
   orphan?: boolean | undefined;
   lines: number[];
+  /** Position in `Program.units`. */
+  id: number;
   uses?: Uses;
 }
 
+/** By number, because a walk for each test visits them over and over. */
 interface Uses {
-  units: Set<Unit>;
-  /** Names read from some object whose type is not known here. */
-  members: Set<string>;
+  units: Int32Array;
+  /** Names of members read from some object whose type is not known here. */
+  names: Int32Array;
 }
 
 interface SourceFile {
@@ -110,7 +155,8 @@ interface SourceFile {
   dependencies: Set<SourceFile>;
   dependents: Set<SourceFile>;
   edges: StoredEdgeRow[];
-  loads?: Set<SourceFile> | undefined;
+  /** One bit for each file that loading this one can load. */
+  loads?: Uint32Array | undefined;
 }
 
 /**
@@ -136,8 +182,13 @@ class Program {
     const byFile = new Map<string, StoredNodeRow[]>();
     for (const n of nodes) if (n.endLine >= n.startLine) push(byFile, n.filePath, n);
     // A file may hold no symbol at all, such as a test or a script.
-    const loaded = edges.flatMap((e) => (e.targetUri.startsWith(FILE_SCHEME) ? [e.targetUri.slice(FILE_SCHEME.length)] : []));
-    for (const path of new Set([...byFile.keys(), ...loaded, ...edges.map((e) => e.filePath)])) this.addFile(path, byFile.get(path) ?? [], read(path) ?? "");
+    const paths = new Set(byFile.keys());
+    for (const e of edges) {
+      if (DATA.test(e.kind)) continue;
+      paths.add(e.filePath);
+      if (e.targetUri.startsWith(FILE_SCHEME)) paths.add(e.targetUri.slice(FILE_SCHEME.length));
+    }
+    for (const path of paths) this.addFile(path, byFile.get(path) ?? [], read(path) ?? "");
     for (const file of this.files.values()) for (const unit of file.units) if (unit.holder === undefined && unit.orphan !== true && unit.node !== undefined) push(this.byName, bare(unit.node.name), unit);
     for (const e of edges) {
       const file = e.kind === MEMBER_OF ? this.files.get(e.filePath) : undefined;
@@ -145,6 +196,34 @@ class Program {
     }
     for (const e of edges) this.addEdge(e);
     this.markOpen();
+    this.numberNames();
+  }
+
+  private readonly units: Unit[] = [];
+  private readonly fileList: SourceFile[] = [];
+  /** Numbers of the names that members have; no other name matters to a walk. */
+  private readonly nameIds = new Map<string, number>();
+  private readonly byMemberName: Unit[][] = [];
+  private nameOf = new Int32Array(0);
+
+  private unit(unit: Unit): Unit {
+    unit.id = this.units.push(unit) - 1;
+    return unit;
+  }
+
+  private numberNames(): void {
+    this.nameOf = new Int32Array(this.units.length).fill(-1);
+    for (const unit of this.units) {
+      if (unit.node === undefined || (unit.holder === undefined && unit.orphan !== true)) continue;
+      const name = bare(unit.node.name);
+      let id = this.nameIds.get(name);
+      if (id === undefined) {
+        this.nameIds.set(name, (id = this.byMemberName.length));
+        this.byMemberName.push([]);
+      }
+      this.nameOf[unit.id] = id;
+      this.byMemberName[id]?.push(unit);
+    }
   }
 
   private addFile(path: string, nodes: StoredNodeRow[], content: string): void {
@@ -156,8 +235,9 @@ class Program {
       importedNames: new Set(importing.flatMap((l) => l.match(WORD) ?? [])), aliases: new Map(), dependencies: new Set(), dependents: new Set(), edges: [],
     };
     for (const line of importing) for (const m of line.matchAll(/([\w$]+)(?:\s+as\s+|\s*:\s*)([\w$]+)/g)) file.aliases.set(m[2] as string, m[1] as string);
-    file.module = { file, members: [], open: true, lines: [] };
+    file.module = this.unit({ file, members: [], open: true, lines: [], id: 0 });
     this.files.set(path, file);
+    this.fileList.push(file);
 
     const units = new Map<string, Unit>();
     const ordered = [...nodes].sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine || a.symbolUri.length - b.symbolUri.length);
@@ -170,7 +250,7 @@ class Program {
       if (same !== undefined) unit = same;
       else if (holder !== undefined && (node.kind === "nested_function" || node.name === "constructor" || node.name === "__init__")) unit = holder;
       else {
-        unit = { file, node, members: [], open: false, lines: [] };
+        unit = this.unit({ file, node, members: [], open: false, lines: [], id: 0 });
         file.units.push(unit);
         if (holder !== undefined) {
           unit.holder = holder;
@@ -214,11 +294,18 @@ class Program {
 
   /** Members that code outside the repository can call without naming them here. */
   private markOpen(): void {
-    const named = new Set<string>();
+    // Only names of members matter, and each only until its first use.
+    const unnamed = new Set<string>();
     for (const file of this.files.values()) {
+      for (const unit of file.units) if (unit.node !== undefined && (unit.holder !== undefined || unit.orphan === true)) unnamed.add(bare(unit.node.name));
+    }
+    for (const file of this.files.values()) {
+      if (unnamed.size === 0) break;
       file.text.forEach((line, i) => {
         const declared = file.owner[i + 1]?.node;
-        for (const m of this.words(line)) if (m.member && !(declared?.startLine === i + 1 && bare(declared.name) === m.word)) named.add(m.word);
+        eachWord(line, (word, member) => {
+          if (member && unnamed.has(word) && !(declared?.startLine === i + 1 && bare(declared.name) === word)) unnamed.delete(word);
+        });
       });
     }
     for (const file of this.files.values()) {
@@ -226,7 +313,7 @@ class Program {
         if ((unit.holder === undefined && unit.orphan !== true) || unit.node === undefined) continue;
         const name = bare(unit.node.name);
         const above = file.text.slice(Math.max(0, unit.node.startLine - 2), unit.node.startLine).map((l) => l.trim());
-        unit.open = !named.has(name) || IMPLICIT.test(name) || above.some((l) => /^(?:@|#\[)/.test(l)) || (unit.holder !== undefined && this.hasForeignBase(unit.holder));
+        unit.open = unnamed.has(name) || IMPLICIT.test(name) || above.some((l) => /^(?:@|#\[)/.test(l)) || (unit.holder !== undefined && this.hasForeignBase(unit.holder));
       }
     }
   }
@@ -257,24 +344,20 @@ class Program {
     });
   }
 
-  private *words(text: string): Generator<{ word: string; member: boolean; plain: boolean; object: string | undefined }> {
-    if (BLANK_OR_COMMENT.test(text)) return;
-    const code = withoutProse(text);
-    for (const match of code.matchAll(WORD)) {
-      // `this.#field` names `field`.
-      const before = code.slice(0, match.index).replace(/#$/, "");
-      const object = /([\p{L}_$][\p{L}\p{N}_$]*)\s*(?:\?\.|\.|::)\s*$/u.exec(before)?.[1];
-      const dotted = object !== undefined || /(?:[^.]\.|::)\s*$/.test(before);
-      // A member is reached through its object, by destructuring, or by a computed key.
-      yield { word: match[0], object, plain: !dotted, member: dotted || /["'`]$|[{,]\s*$|^\s*$/.test(before) };
-    }
-  }
-
-  /** Every file that loading `file` can load, itself included. */
-  loads(file: SourceFile): Set<SourceFile> {
+  /** Every file that loading `file` can load, itself included, as bits. */
+  private loads(file: SourceFile): Uint32Array {
     if (file.loads === undefined) {
-      file.loads = new Set([file]);
-      for (const f of file.loads) for (const next of f.dependencies) file.loads.add(next);
+      const bits = (file.loads = new Uint32Array((this.fileList.length >> 5) + 1));
+      const queue = [file];
+      bits[file.id >> 5]! |= 1 << (file.id & 31);
+      while (queue.length > 0) {
+        for (const next of (queue.pop() as SourceFile).dependencies) {
+          const bit = 1 << (next.id & 31);
+          if ((bits[next.id >> 5]! & bit) !== 0) continue;
+          bits[next.id >> 5]! |= bit;
+          queue.push(next);
+        }
+      }
     }
     return file.loads;
   }
@@ -289,23 +372,25 @@ class Program {
   private usesOf(unit: Unit): Uses {
     if (unit.uses !== undefined) return unit.uses;
     const { file } = unit;
-    const uses: Uses = { units: new Set(), members: new Set() };
+    const units = new Set<Unit>();
+    const names = new Set<number>();
     const typeOnly = unit.node?.kind === "interface" || unit.node?.kind === "type_alias";
     for (const line of unit.lines) {
-      for (const m of this.words(file.text[line - 1] ?? "")) {
+      eachWord(file.text[line - 1] ?? "", (word, member, plain, object) => {
         // A type runs nothing, so the members it lists are not calls.
-        if (m.member && !typeOnly) uses.members.add(m.word);
+        const name = member && !typeOnly ? this.nameIds.get(word) : undefined;
+        if (name !== undefined) names.add(name);
         // After a dot it is a top-level symbol only when a module stands before the dot.
-        if (!m.plain && !(m.object !== undefined && file.importedNames.has(m.object))) continue;
-        for (const target of this.resolve(file, m.word)) uses.units.add(target);
-      }
+        if (!plain && !(object !== undefined && file.importedNames.has(object))) return;
+        for (const target of this.resolve(file, word)) units.add(target);
+      });
     }
     for (const e of file.edges) {
       if (!USES.has(e.kind) || e.line === null || (file.owner[e.line] ?? file.module) !== unit) continue;
-      for (const target of this.byUri.get(e.targetUri) ?? []) uses.units.add(target);
+      for (const target of this.byUri.get(e.targetUri) ?? []) units.add(target);
     }
-    uses.units.delete(unit);
-    return (unit.uses = uses);
+    units.delete(unit);
+    return (unit.uses = { units: Int32Array.from(units, (u) => u.id), names: Int32Array.from(names) });
   }
 
   /** Top-level symbols that `name` can stand for in `file`. */
@@ -316,52 +401,51 @@ class Program {
     const found = [name, ...(original === undefined ? [] : [original])].flatMap((n) => [...(this.byName.get(n) ?? []), ...(this.renamed.get(n) ?? [])]);
     if (found.length === 0) return found;
     const visible = this.loads(file);
-    return found.filter((u) => visible.has(u.file));
+    return found.filter((u) => (visible[u.file.id >> 5]! & (1 << (u.file.id & 31))) !== 0);
   }
 
-  /** Calls `reach` for each unit the test can run; stops when it returns true. */
-  run(test: SourceFile, reach: (unit: Unit) => boolean): boolean {
-    const live = new Set<Unit>();
-    const names = new Set<string>();
-    const waiting = new Map<string, Unit[]>();
-    const queue: Unit[] = [];
+  /** Whether the test can run one of `wanted`. */
+  reaches(test: SourceFile, wanted: ReadonlySet<Unit>): boolean {
+    const { units, nameOf, byMemberName } = this;
+    const goal = new Uint8Array(units.length);
+    for (const unit of wanted) goal[unit.id] = 1;
+    const live = new Uint8Array(units.length);
+    const named = new Uint8Array(byMemberName.length);
+    const loaded = this.loads(test);
+    const queue: number[] = [];
+    let reached = false;
     const add = (unit: Unit): void => {
-      if (live.has(unit)) return;
-      live.add(unit);
-      queue.push(unit);
+      if (live[unit.id] === 1) return;
+      live[unit.id] = 1;
+      if (goal[unit.id] === 1) reached = true;
+      queue.push(unit.id);
       if (unit.holder !== undefined) add(unit.holder);
-      for (const member of unit.members) {
-        const name = bare(member.node?.name ?? "");
-        if (member.open || names.has(name)) add(member);
-        else push(waiting, name, member);
-      }
+      for (const member of unit.members) if (member.open || named[nameOf[member.id]!] === 1) add(member);
     };
+    const isLoaded = (file: SourceFile): boolean => (loaded[file.id >> 5]! & (1 << (file.id & 31))) !== 0;
     // A runner finds test functions on its own, whatever names them.
     test.units.forEach(add);
-    for (const file of this.loads(test)) {
-      add(file.module);
-      file.onLoad.forEach(add);
-      // Whether the type is in play is not known here, so its members only wait for their name.
-      for (const [name, units] of file.orphans) {
-        for (const unit of units) {
-          if (unit.open || names.has(name)) add(unit);
-          else push(waiting, name, unit);
+    for (let word = 0; word < loaded.length; word++) {
+      for (let bits = loaded[word]!; bits !== 0; bits &= bits - 1) {
+        const file = this.fileList[(word << 5) + 31 - Math.clz32(bits & -bits)] as SourceFile;
+        add(file.module);
+        file.onLoad.forEach(add);
+        for (const orphans of file.orphans.values()) for (const unit of orphans) if (unit.open) add(unit);
+      }
+    }
+    while (queue.length > 0 && !reached) {
+      const uses = this.usesOf(units[queue.pop() as number] as Unit);
+      for (const id of uses.units) if (live[id] === 0) add(units[id] as Unit);
+      for (const name of uses.names) {
+        if (named[name] === 1) continue;
+        named[name] = 1;
+        // Whether the type of an orphan is in play is not known here, so it only waits for its name.
+        for (const unit of byMemberName[name] as Unit[]) {
+          if (unit.holder === undefined ? isLoaded(unit.file) : live[unit.holder.id] === 1) add(unit);
         }
       }
     }
-    while (queue.length > 0) {
-      const unit = queue.pop() as Unit;
-      if (reach(unit)) return true;
-      const uses = this.usesOf(unit);
-      for (const target of uses.units) add(target);
-      for (const name of uses.members) {
-        if (names.has(name)) continue;
-        names.add(name);
-        waiting.get(name)?.forEach(add);
-        waiting.delete(name);
-      }
-    }
-    return false;
+    return reached;
   }
 
   /** What an edit touches; undefined when it cannot be narrowed below the file. */
@@ -408,7 +492,7 @@ export function selectTestFiles(view: UnifiedReadView, changes: readonly Changed
   for (const path of candidates) {
     if (selected.has(path)) continue;
     const test = program.files.get(path);
-    if (test === undefined || program.run(test, (unit) => wanted.has(unit))) selected.add(path);
+    if (test === undefined || program.reaches(test, wanted)) selected.add(path);
   }
   return selected;
 }

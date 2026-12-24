@@ -70,6 +70,10 @@ export class LazyDomainRegistry {
     );
   }
 
+  handles(relativePath: string): boolean {
+    return this.match(relativePath) !== undefined;
+  }
+
   /** Resolves with the referencing file's provider. Only loaded providers answer (see `loadProviders`). */
   resolveModule(ctx: ModuleRefContext): string | undefined {
     const match = this.match(ctx.relativePath);

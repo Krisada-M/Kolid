@@ -1,3 +1,4 @@
+import { declarationsOnly } from "./brief.js";
 import type { RepoFiles } from "@kolid/kernel/graph-types";
 import { kid, kidOf, NominalResolver, parseSource, type Decl, type Entity, type Env, type Expr, type Ref, type Syn, type Type } from "@kolid/syntax";
 
@@ -19,6 +20,8 @@ export interface Module {
   children: Map<string, string>;
   uses: Map<string, Use>;
   globs: Use[];
+  /** What functions of this file bring in for themselves, unseen by other files. */
+  inner: { uses: Map<string, Use>; globs: Use[] };
 }
 
 interface Implementation {
@@ -229,7 +232,7 @@ export function readItems(src: string, items: readonly Syn[], module: Module, si
         }
         const inner: Module = {
           id: `${scope}::${name}`, file, prefix: `${prefix}${name}.`, parent: scope, root: module.root,
-          decls: new Map(), children: new Map(), uses: new Map(), globs: [],
+          decls: new Map(), children: new Map(), uses: new Map(), globs: [], inner: { uses: new Map(), globs: [] },
         };
         module.children.set(name, inner.id);
         sink.modules.push(inner);
@@ -292,23 +295,33 @@ export function readItems(src: string, items: readonly Syn[], module: Module, si
         readItems(src, kid(n, "body")?.kids ?? [], module, sink);
         break;
     }
-    // A `use` inside a function is looked up as if it stood outside.
     if (/^(?:function|impl|trait)_item$/.test(n.type)) nestedUses(src, n, module);
   });
+}
+
+/** What `readItems` finds of these in a file whose bodies were left out. */
+function addNestedUses(src: string, items: readonly Syn[], module: Module, moduleAt: (id: string) => Module | undefined): void {
+  for (const n of items) {
+    if (/^(?:function|impl|trait)_item$/.test(n.type)) nestedUses(src, n, module);
+    const name = n.type === "mod_item" ? kid(n, "name") : undefined;
+    const body = name === undefined ? undefined : kid(n, "body");
+    const inner = body === undefined || name === undefined ? undefined : moduleAt(`${module.id}::${textOf(src, name)}`);
+    if (body !== undefined && inner !== undefined) addNestedUses(src, body.kids, inner, moduleAt);
+  }
 }
 
 function nestedUses(src: string, n: Syn, module: Module): void {
   for (const k of n.kids) {
     if (k.type === "use_declaration") {
-      const inner: Module = { ...module, uses: new Map(), globs: [] };
-      readUse(src, kid(k, "argument"), [], inner);
-      for (const [name, use] of inner.uses) if (!module.uses.has(name) && !module.decls.has(name)) module.uses.set(name, use);
-      module.globs.push(...inner.globs);
+      const { uses, globs } = module.inner;
+      const own = { uses: new Map<string, Use>(), globs };
+      readUse(src, kid(k, "argument"), [], own);
+      for (const [name, use] of own.uses) if (!uses.has(name)) uses.set(name, use);
     } else if (/^(?:block|declaration_list|function_item|expression_statement|if_expression|match_expression|match_block|match_arm|else_clause|loop_expression|while_expression|for_expression)$/.test(k.type)) nestedUses(src, k, module);
   }
 }
 
-function readUse(src: string, n: Syn | undefined, before: readonly string[], module: Module): void {
+function readUse(src: string, n: Syn | undefined, before: readonly string[], module: Pick<Module, "uses" | "globs">): void {
   if (n === undefined) return;
   const path = (p: Syn | undefined): string[] => [...before, ...(p === undefined ? [] : textOf(src, p).replace(/\s+/g, "").split("::").filter((s) => s !== ""))];
   const bind = (name: string, to: string[]): void => void module.uses.set(name, { path: to.at(-1) === "self" && to.length > 1 ? to.slice(0, -1) : to, line: n.line });
@@ -344,7 +357,13 @@ const GUARDED = /(?:^|::)(?:Mutex|RwLock|RefCell|Cell|OnceCell|OnceLock|Weak|Arc
 export class Crates {
   private readonly modules = new Map<string, Module | undefined>();
   private readonly loaded = new Set<string>();
+  /** Crates read with all they depend on. */
+  private readonly complete = new Set<string>();
+  /** The file being indexed. */
+  private current = "";
   private readonly texts = new Map<string, string>();
+  /** Files read without their function bodies. */
+  private readonly brief = new Set<string>();
   private readonly found = new Map<string, Entity | undefined>();
   private readonly names = new Map<string, Map<string, string>>();
   readonly resolver = new NominalResolver({
@@ -362,7 +381,8 @@ export class Crates {
   /** Tree of the file being indexed, once its crate is known. */
   open(file: string, text: string): Syn {
     const root = parseSource("rust", file, text);
-    this.enter(this.rootOf(file));
+    this.current = file;
+    this.enterWithDependencies(this.rootOf(file));
     if (this.texts.get(file) !== text) {
       // Not part of the crate's module tree, or edited since.
       const known = this.modules.get(file);
@@ -372,22 +392,57 @@ export class Crates {
       this.texts.set(file, text);
       for (const m of [module, ...sink.modules]) this.modules.set(m.id, m);
       sink.impls.forEach((i) => this.attach(i));
+    } else if (this.brief.has(file)) {
+      const module = this.modules.get(file);
+      if (module !== undefined) addNestedUses(text, root.kids, module, (id) => this.modules.get(id));
     }
+    this.brief.delete(file);
     return root;
   }
 
   private module(file: string, root: string, parent: string | undefined): Module {
-    return { id: file, file, prefix: "", parent, root, decls: new Map(), children: new Map(), uses: new Map(), globs: [] };
+    return { id: file, file, prefix: "", parent, root, decls: new Map(), children: new Map(), uses: new Map(), globs: [], inner: { uses: new Map(), globs: [] } };
   }
 
   moduleAt(id: string): Module | undefined {
     return this.modules.get(id);
   }
 
+  /**
+   * Any crate a file can see may add methods to a type of another, so all are read first. Otherwise
+   * links would depend on which files came before.
+   */
+  private enterWithDependencies(root: string): void {
+    if (this.complete.has(root)) return;
+    this.complete.add(root);
+    let directory = directoryOf(root);
+    while (directory !== "" && !this.files.isFile(join(directory, "Cargo.toml"))) directory = directoryOf(directory);
+    const toml = this.files.read(join(directory, "Cargo.toml")) ?? "";
+    const crates = this.cratesFor(root);
+    const own = join(directory, this.libraryOf(directory));
+    if (this.files.isFile(own)) this.enterWithDependencies(own);
+    for (const m of toml.matchAll(/^\s*"?([\w-]+)"?\s*[.=]|^\[[\w.-]*dependencies\.([\w-]+)\]/gm)) {
+      const library = crates.get((m[1] ?? m[2] ?? "").replaceAll("-", "_"));
+      if (library !== undefined) this.enterWithDependencies(library);
+    }
+    this.enter(root);
+  }
+
   /** Reads a crate from its root file along its `mod` items. */
   private enter(root: string): void {
     if (this.loaded.has(root)) return;
     this.loaded.add(root);
+    // Reading a crate asks questions of its own, which must not count as part of the one being answered.
+    const outer = this.asked;
+    this.asked = undefined;
+    try {
+      this.readCrate(root);
+    } finally {
+      this.asked = outer;
+    }
+  }
+
+  private readCrate(root: string): void {
     const impls: Implementation[] = [];
     const queue: Array<{ file: string; parent?: string | undefined }> = [{ file: root }];
     for (const { file, parent } of queue) {
@@ -396,8 +451,10 @@ export class Crates {
       if (text === undefined) continue;
       const module = this.module(file, root, parent);
       const sink = { modules: [] as Module[], impls };
-      readItems(text, parseSource("rust", file, text).kids, module, sink);
+      const brief = declarationsOnly(text);
+      readItems(brief, parseSource("rust", file, brief).kids, module, sink);
       this.texts.set(file, text);
+      this.brief.add(file);
       for (const m of [module, ...sink.modules]) {
         this.modules.set(m.id, m);
         for (const [name, at] of m.children) {
@@ -422,7 +479,9 @@ export class Crates {
       if (type === undefined) continue;
       m.owner = type;
       const before = type.members.get(m.name);
-      if (before === undefined || before.kind === "value") type.members.set(m.name, m);
+      // Of two other crates that add the same name, the choice must not depend on which was read first.
+      const added = before !== undefined && this.modules.get(before.scope)?.root !== this.modules.get(type.scope)?.root;
+      if (before === undefined || before.kind === "value" || (added && m.uri < before.uri)) type.members.set(m.name, m);
     }
     if (type !== undefined && i.target !== undefined) type.bases.push({ ...i.target, scope: i.scope });
     if (type !== undefined && i.trait !== undefined && !type.bases.some((b) => b.name === i.trait?.name && b.scope === i.scope)) type.bases.push({ ...i.trait, scope: i.scope });
@@ -457,7 +516,7 @@ export class Crates {
 
   private libraryOf(directory: string): string {
     const toml = this.files.read(join(directory, "Cargo.toml")) ?? "";
-    return /^\[lib\][^[]*?^\s*path\s*=\s*"([^"]+)"/ms.exec(toml)?.[1] ?? "src/lib.rs";
+    return /^\[lib\][^[]*?^\s*path\s*=\s*"([^"]+)"/ms.exec(toml)?.[1]?.replace(/^(?:\.\/)+/, "") ?? "src/lib.rs";
   }
 
   /** Library root files of the workspace, by the name code uses for them. */
@@ -503,7 +562,8 @@ export class Crates {
 
   /**
    * Glob imports form cycles, so one question may meet itself. Within a question each module is asked
-   * once; an answer of "nothing" is only final when the whole question ended that way.
+   * once. "Nothing" on the way may only mean that the question met itself, so only the answer to the
+   * whole question is kept.
    */
   private once(key: string, find: () => Entity | undefined): Entity | undefined {
     if (this.found.has(key)) return this.found.get(key);
@@ -514,7 +574,7 @@ export class Crates {
     try {
       const found = find();
       if (found !== undefined) this.found.set(key, found);
-      else if (outermost) for (const k of asked) if (!this.found.has(k)) this.found.set(k, undefined);
+      else if (outermost) this.found.set(key, undefined);
       return found;
     } finally {
       if (outermost) this.asked = undefined;
@@ -523,10 +583,16 @@ export class Crates {
   private asked: Set<string> | undefined;
 
   private lookup(scope: string, name: string): Entity | undefined {
-    return this.once(`${scope}\0${name}`, () => {
-      const module = this.modules.get(scope);
-      return module === undefined ? undefined : this.search(module, name);
-    });
+    const module = this.modules.get(scope);
+    if (module === undefined) return undefined;
+    const { inner } = module;
+    // A `use` inside a function is looked up as if it stood outside, but only for the file itself.
+    const own = module.file === this.current && !module.decls.has(name) && !module.uses.has(name) && !module.children.has(name);
+    const use = own ? inner.uses.get(name) : undefined;
+    if (use !== undefined) return this.once(`${scope}\0inner\0${name}`, () => this.follow(module, use.path, name));
+    const found = this.once(`${scope}\0${name}`, () => this.search(module, name));
+    if (found !== undefined || !own || inner.globs.length === 0) return found;
+    return this.once(`${scope}\0inner\0${name}`, () => this.throughGlobs(module, inner.globs, name));
   }
 
   private search(m: Module, name: string): Entity | undefined {
@@ -548,7 +614,11 @@ export class Crates {
     if (child !== undefined && child !== "") return { module: child };
     const use = m.uses.get(name);
     if (use !== undefined) return this.follow(m, use.path, name);
-    for (const g of m.globs) {
+    return this.throughGlobs(m, m.globs, name);
+  }
+
+  private throughGlobs(m: Module, globs: readonly Use[], name: string): Entity | undefined {
+    for (const g of globs) {
       const target = this.follow(m, g.path, name);
       const found = target === undefined ? undefined : "module" in target ? (target.module === m.id ? undefined : this.child(target.module, name)) : target.members.get(name);
       if (found !== undefined) return found;
@@ -560,7 +630,7 @@ export class Crates {
   private follow(m: Module, path: readonly string[], binding: string): Entity | undefined {
     const [head = "", ...rest] = path;
     let cur: Entity | undefined;
-    if (head === binding && m.uses.get(binding)?.path === path) {
+    if (head === binding && (m.uses.get(binding) ?? m.inner.uses.get(binding))?.path === path) {
       const library = this.cratesFor(m.root).get(head);
       if (library !== undefined) this.enter(library);
       const child = m.children.get(head);
@@ -611,7 +681,8 @@ export class Crates {
   *linkedFiles(file: string): Generator<{ file: string; line: number }> {
     for (const m of this.modules.values()) {
       if (m === undefined || m.file !== file) continue;
-      for (const use of [...m.uses.values(), ...m.globs]) {
+      const uses = [...m.uses.values(), ...m.globs, ...m.inner.uses.values(), ...m.inner.globs];
+      for (const use of uses.sort((a, b) => a.line - b.line)) {
         const target = this.follow(m, use.path, "");
         const at = target === undefined ? undefined : "module" in target ? this.modules.get(target.module)?.file : this.modules.get(target.scope)?.file;
         if (at !== undefined && at !== file) yield { file: at, line: use.line };
