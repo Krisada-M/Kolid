@@ -37,8 +37,8 @@ export type {
   ReconcileReport,
 } from "./reconcile.js";
 
-export { listDirtyPaths, listGitTreeBlobs, listTrackedFiles, readGitBlobs } from "./git-files.js";
-export type { GitTreeBlob } from "./git-files.js";
+export { changedLines, findMentions, listDirtyPaths, listGitTreeBlobs, listTrackedFiles, readGitBlobs } from "./git-files.js";
+export type { GitTreeBlob, LineRange, Mention } from "./git-files.js";
 
 export { UnifiedReadView } from "./read-view.js";
 export type {

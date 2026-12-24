@@ -105,7 +105,8 @@ export interface ImpactHop {
   targetUri: string;
   kind: string;
   filePath: string;
-  provenance: Provenance;
+  /** `name_match`: the source uses the name, but nothing proves that it means this symbol. */
+  provenance: Provenance | "name_match";
   confidence: number;
 }
 

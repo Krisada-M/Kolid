@@ -168,3 +168,74 @@ export function readGitBlobs(repoRoot: string, oids: readonly string[]): Promise
     child.stdin.end(oids.length > 0 ? `${oids.join("\n")}\n` : "");
   });
 }
+
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Lines of each file that differ from `base`, numbered as the file is now. New and deleted files are
+ * left out, since all of them changed. Undefined when Git cannot compare.
+ */
+export function changedLines(root: string, base: string, exclude: readonly string[] = []): Map<string, LineRange[]> | undefined {
+  const diff = gitOutput(root, [
+    "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/",
+    base, "--", ".", ...exclude,
+  ]);
+  if (diff === undefined) return undefined;
+  const ranges = new Map<string, LineRange[]>();
+  let current: LineRange[] | undefined;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) current = undefined;
+    // A deleted or new file has /dev/null on one side and stays whole.
+    else if (line.startsWith("--- ")) current = line === "--- /dev/null" ? undefined : [];
+    else if (line.startsWith("+++ b/") && current !== undefined) ranges.set(line.slice(6).replace(/\t$/, ""), current);
+    else if (line.startsWith("@@ ") && current !== undefined) {
+      const at = /\+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (at === null) continue;
+      const start = Number(at[1]);
+      const count = at[2] === undefined ? 1 : Number(at[2]);
+      // Nothing is left of a pure deletion, so the lines on both sides of it stand in.
+      current.push(count === 0 ? { start: Math.max(start, 1), end: start + 1 } : { start, end: start + count - 1 });
+    }
+  }
+  return ranges;
+}
+
+export interface Mention {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** Prose, locks and generated output name things without using them. */
+const NO_USE = ["*.md", "*.mdx", "*.txt", "*.rst", "*.lock", "*-lock.*", "*.snap", "*.svg", "*.map", "*.min.*", "go.sum", ".kolid/**"].map((p) => `:(exclude,glob)**/${p}`);
+
+/**
+ * Lines that hold each name as a whole word, in any text file Git does not ignore, parsed or not.
+ * Undefined outside a Git repository.
+ */
+export function findMentions(root: string, names: readonly string[]): Map<string, Mention[]> | undefined {
+  const found = new Map<string, Mention[]>(names.map((n) => [n, []]));
+  if (names.length === 0) return found;
+  let out: string;
+  try {
+    out = execFileSync(
+      "git",
+      ["grep", "--untracked", "--no-color", "--full-name", "-I", "-n", "-z", "-w", "-F", ...names.flatMap((n) => ["-e", n]), "--", ".", ...NO_USE],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 },
+    );
+  } catch (error) {
+    // Git exits with 1 when nothing matches.
+    if ((error as { status?: number }).status === 1) return found;
+    return undefined;
+  }
+  for (const row of out.split("\n")) {
+    const at = /^([^\0]+)\0(\d+)[\0:](.*)$/s.exec(row);
+    if (at === null) continue;
+    const mention = { path: at[1] as string, line: Number(at[2]), text: at[3] as string };
+    for (const word of new Set(mention.text.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu))) found.get(word)?.push(mention);
+  }
+  return found;
+}

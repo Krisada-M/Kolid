@@ -52,6 +52,17 @@ export function relayed() { return relay(); }
 export function main() { boot({ match: (p) => p }); return paths.mergePath("a", "b"); }
 export function shadow(mergePath: (a: string) => string) { return mergePath("not the import"); }
 `,
+  "src/task.ts": "export const task = () => 1;\n",
+  "src/step.ts": "export const next = () => 2;\n",
+  "src/lazy.ts": `export async function split() { const { task } = await import("./task"); return task(); }
+export async function whole() { const m = await import("./task"); return m.task(); }
+export async function inline() { return (await import("./task")).task(); }
+export function chained() { return import("./task").then((m) => m.task()); }
+export async function together() {
+  const [{ task }, step] = await Promise.all([import("./task"), import("./step")]);
+  return task() + step.next();
+}
+`,
   "src/relay.ts": 'import { later } from "./client";\nexport { later as relay };\n',
   "src/handlers.ts": `export interface Context { json(x: unknown): string }
 export type Handler = (c: Context) => string;
@@ -96,6 +107,12 @@ describe("TypeScript call graph", () => {
 
   it("names the function that encloses a call, not the last declaration above it", () => {
     assert.deepEqual(callers("ts://src/paths.ts#mergePath"), ["ts://src/client.ts#hc", "ts://src/main.ts#main"]);
+  });
+
+  it("follows modules loaded while running", () => {
+    const lazy = callers("ts://src/task.ts#task").map((c) => c.split("#")[1]);
+    assert.deepEqual(lazy, ["chained", "inline", "split", "together", "whole"]);
+    assert.deepEqual(callers("ts://src/step.ts#next"), ["ts://src/lazy.ts#together"]);
   });
 
   it("ignores comments and names shadowed by a parameter", () => {

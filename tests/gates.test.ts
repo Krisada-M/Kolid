@@ -415,3 +415,63 @@ describe("Duplicate helpers", () => {
     assert.doesNotMatch(out, /DUPLICATE/);
   });
 });
+
+describe("Risk of symbols without linked callers", () => {
+  const files = {
+    "kolid.json": config({}),
+    "src/a.ts": [
+      "export const lonely = () => 1;",
+      "export const viaPage = () => 2;",
+      "export const viaKey = () => 3;",
+      "export class Box { constructor(private n: number) {} open() { return this.n; } }",
+      "export class Lid { open() { return 0; } }",
+      "export const edited = () => 4;",
+      "",
+    ].join("\n"),
+    "src/b.ts": 'import { Box } from "./a";\nexport const make = () => new Box(1);\nexport function dyn(all: any) { return all.viaKey(); }\nexport const each = (xs: any[]) => xs.map((x) => x.open());\n',
+    "src/c.ts": 'import { edited } from "./a";\n// lonely is only named in a comment\nexport const use = () => edited();\n',
+    "web/Page.svelte": "<script>import { viaPage } from '../src/a'</script>\n{viaPage()}\n",
+    "test/a.test.ts": "export function checks() { return 1; }\n",
+  };
+  const impact = (r: ReturnType<typeof repo>, name: string) => {
+    const out = r.kolid("impact", name).stdout;
+    return { risk: /Risk: (\w+)/.exec(out)?.[1], out };
+  };
+
+  it("says why the risk is what it is instead of UNKNOWN", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    const lonely = impact(r, "lonely");
+    assert.equal(lonely.risk, "LOW");
+    assert.match(lonely.out, /Nothing else in this repository names "lonely"/);
+
+    const page = impact(r, "viaPage");
+    assert.equal(page.risk, "LOW");
+    assert.match(page.out, /web\/Page\.svelte.*\[name_match:0\.50\]/);
+
+    assert.match(impact(r, "viaKey").out, /src\/b\.ts#dyn -\[names\]-> .*partial=true|partial=true[\s\S]*src\/b\.ts#dyn -\[names\]->/);
+    assert.match(impact(r, "Box.constructor").out, /users of Box[\s\S]*src\/b\.ts#make/);
+    assert.match(impact(r, "checks").out, /Risk: LOW . Test code/);
+    assert.match(impact(r, "Lid.open").out, /most it can affect: 2 symbols are named "open"/);
+  });
+
+  it("stays UNKNOWN, with places to look, when too many share the name", (t) => {
+    const r = repo(t, { ...files, "src/many.ts": Array.from({ length: 12 }, (_, i) => `export function m${i}(x: any) { return x.open(); }\n`).join("") });
+    r.kolid("index");
+    const open = impact(r, "Lid.open");
+    assert.equal(open.risk, "UNKNOWN");
+    assert.match(open.out, /used in 13 places\. Check: src\//);
+  });
+
+  it("reports the symbols that were edited, by name", (t) => {
+    const r = repo(t, files);
+    r.kolid("index");
+    r.write("src/a.ts", files["src/a.ts"].replace("=> 4", "=> 5"));
+    r.write("src/new.ts", "export const fresh = () => 1;\n");
+    const out = r.kolid("diff").stdout;
+    assert.match(out, /Edited symbols: 2/);
+    assert.match(out, /src\/a\.ts#edited: risk=LOW, upstream=1/);
+    assert.match(out, /src\/new\.ts#fresh: risk=LOW, upstream=0 \(Nothing else/);
+    assert.doesNotMatch(out, /#lonely|UNKNOWN/);
+  });
+});

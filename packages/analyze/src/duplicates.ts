@@ -14,7 +14,7 @@ export interface DuplicateOptions {
   isTest?: ((path: string) => boolean) | undefined;
 }
 
-const TEST_FILE = /\.(?:test|spec)\.|_test\.|(?:^|\/)(?:tests?|__tests__|testdata|fixtures|benches|examples?)\/|(?:^|\/)(?:test_|conftest)/;
+export const TEST_FILE = /\.(?:test|spec)\.|_test\.|(?:^|\/)(?:tests?|__tests__|testdata|fixtures|benches|examples?)\/|(?:^|\/)(?:test_|conftest)/;
 
 /** Shorter functions look alike by chance. */
 const MIN_TOKENS = 30;

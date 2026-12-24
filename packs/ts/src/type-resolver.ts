@@ -179,7 +179,12 @@ export class TypeResolver {
   target(e: Expr, env: Env): FoundDecl | FoundMember | undefined {
     return this.guard(() => {
       if (e.k === "id") {
-        if (env.local?.(e.name) !== undefined) return undefined;
+        const local = env.local?.(e.name);
+        if (local !== undefined) {
+          // `const { run } = await import("./run")`
+          const init = local.init;
+          return init?.k === "member" && this.moduleOf(init.object, local.env) !== undefined ? this.target(init, local.env) : undefined;
+        }
         const found = this.entity(env.file, e.name);
         return found === undefined || "module" in found ? undefined : found;
       }
@@ -201,7 +206,11 @@ export class TypeResolver {
   }
 
   private moduleOf(e: Expr, env: Env): string | undefined {
-    if (e.k !== "id" || env.local?.(e.name) !== undefined) return undefined;
+    if (e.k === "module") return this.resolvePath(env.file, e.specifier);
+    if (e.k === "await") return this.moduleOf(e.value, env);
+    if (e.k !== "id") return undefined;
+    const local = env.local?.(e.name);
+    if (local !== undefined) return local.init === undefined ? undefined : this.guard(() => this.moduleOf(local.init as Expr, local.env));
     const found = this.entity(env.file, e.name);
     return found !== undefined && "module" in found ? found.module : undefined;
   }
@@ -256,6 +265,9 @@ export class TypeResolver {
           if (fn.member.type?.name === "this" && e.callee.k === "member") return this.typeOf(e.callee.object, env);
           return this.memberType(fn);
         }
+        case "module":
+        case "tuple":
+          return undefined;
       }
     });
   }
