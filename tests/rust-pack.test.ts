@@ -100,6 +100,36 @@ describe("Rust pack", () => {
     assert.deepEqual(await links("b/src/lib.rs"), ["run -> a/src/lib.rs#Lang.tag"]);
   });
 
+  it("finds a method that a third crate adds to a type, whichever file is read first", async (t) => {
+    const files = {
+      "Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n[workspace.dependencies]\ntypes = { path = "a" }\naudit = { path = "b" }\n',
+      "a/Cargo.toml": '[package]\nname = "types"\n',
+      "a/src/lib.rs": "pub struct User;\n",
+      "b/Cargo.toml": '[package]\nname = "audit"\n[lib]\npath = "./src/lib.rs"\n[dependencies]\ntypes.workspace = true\n',
+      "b/src/lib.rs": "use types::User;\npub trait Named { fn name(&self); }\nimpl Named for User { fn name(&self) {} }\n",
+      "c/Cargo.toml": '[package]\nname = "app"\n[dependencies]\ntypes.workspace = true\naudit = { workspace = true }\n',
+      "c/src/lib.rs": "use types::User;\nmod other;\nfn run(u: &User) { u.name(); }\n",
+      "c/src/other.rs": "use audit::Named;\n",
+    };
+    const expected = ["run -> b/src/lib.rs#User.name"];
+    assert.deepEqual(await project(t, files)("c/src/lib.rs"), expected);
+    const links = project(t, files);
+    await links("b/src/lib.rs");
+    assert.deepEqual(await links("c/src/lib.rs"), expected);
+  });
+
+  it("keeps a use inside a function to its own file", async (t) => {
+    const files = {
+      "Cargo.toml": '[package]\nname = "app"\n',
+      "src/lib.rs": "mod a;\nmod b;\n",
+      "src/a.rs": "pub fn go() {}\nfn inner() { use crate::a::go as hidden; hidden(); }\n",
+      "src/b.rs": "use crate::a::*;\nfn run() { hidden(); go(); }\n",
+    };
+    const links = project(t, files);
+    assert.deepEqual(await links("src/a.rs"), ["inner -> src/a.rs#go"]);
+    assert.deepEqual(await links("src/b.rs"), ["run -> src/a.rs#go"]);
+  });
+
   it("reads long call chains in reasonable time", async (t) => {
     const chain = Array.from({ length: 80 }, (_, i) => `.route("/${i}", get(f))`).join("\n");
     const links = project(t, { "Cargo.toml": '[package]\nname = "web"\n', "src/lib.rs": `fn f() {}\nfn app() { Router::new()\n${chain}; }\n` });
