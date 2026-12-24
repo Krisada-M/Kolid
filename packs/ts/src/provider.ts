@@ -333,6 +333,11 @@ class FileWalk {
       return;
     }
     if (pattern.type === "assignment_pattern") return this.bind(scope, pattern.kids[0], local);
+    const whole = local.init?.k === "await" ? local.init.value : local.init;
+    if (pattern.type === "array_pattern" && whole?.k === "tuple") {
+      pattern.kids.forEach((p, i) => this.bind(scope, p, { init: whole.items[i], env: local.env }));
+      return;
+    }
     if (pattern.type !== "object_pattern") {
       for (const name of patternNames(this.src, pattern)) scope.vars.set(name, { env: local.env });
       return;
@@ -533,6 +538,10 @@ class FileWalk {
       if (isFunctionValue(unwrap(arg)) && target === undefined && expr?.k === "member" && ELEMENT_CALLBACKS.has(expr.name) && i === 0) {
         this.elementParam = { at: unwrap(arg), init: { k: "element", value: expr.object }, env };
       }
+      // `import("./x").then((m) => m.run())`
+      if (i === 0 && expr?.k === "member" && expr.name === "then" && expr.object.k === "module" && isFunctionValue(unwrap(arg))) {
+        this.elementParam = { at: unwrap(arg), init: expr.object, env };
+      }
       this.value(arg, at, target === undefined ? undefined : this.contextual(params?.[i], target.file));
     });
   }
@@ -576,7 +585,9 @@ class FileWalk {
     const name = textOf(this.src, n);
     const local = lookup(at.scope, name);
     if (local !== undefined) {
-      if (local.uri !== undefined) this.edge(at.owner, local.uri, kind, n, 0.9);
+      if (local.uri !== undefined) return this.edge(at.owner, local.uri, kind, n, 0.9);
+      const found = this.resolver.target({ k: "id", name }, this.env(at));
+      if (found !== undefined && "decl" in found) this.edge(at.owner, makeSymbolUri(found.file, found.decl.name), kind, n, 0.9);
       return;
     }
     const decl = this.model.decls.get(name);

@@ -25,7 +25,11 @@ export type Expr =
   | { k: "member"; object: Expr; name: string }
   | { k: "call" | "new"; callee: Expr }
   | { k: "await" | "element"; value: Expr }
-  | { k: "typed"; type: TypeRef };
+  | { k: "typed"; type: TypeRef }
+  /** `import("./x")`, which stands for the module itself. */
+  | { k: "module"; specifier: string }
+  /** `Promise.all([a, b])`, taken apart by position. */
+  | { k: "tuple"; items: Array<Expr | undefined> };
 
 export interface Member {
   name: string;
@@ -150,7 +154,11 @@ export function toExpr(src: string, node: Syn | undefined): Expr | undefined {
       return object === undefined || name === undefined ? undefined : { k: "member", object, name: textOf(src, name) };
     }
     case "call_expression": {
-      const callee = toExpr(src, kid(n, "function"));
+      const fn = kid(n, "function");
+      const first = kid(n, "arguments")?.kids[0];
+      if (fn?.type === "import") return first?.type === "string" ? { k: "module", specifier: textOf(src, first).slice(1, -1) } : undefined;
+      if (first?.type === "array" && fn !== undefined && textOf(src, fn) === "Promise.all") return { k: "tuple", items: first.kids.map((k) => toExpr(src, k)) };
+      const callee = toExpr(src, fn);
       return callee === undefined ? undefined : { k: "call", callee };
     }
     case "new_expression": {
