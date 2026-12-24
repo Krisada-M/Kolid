@@ -89,6 +89,17 @@ describe("Rust pack", () => {
     assert.ok((await links("crates/app/src/main.rs", "imports")).includes("file -> crates/store/src/store.rs"));
   });
 
+  it("finds a type through a glob import whatever was asked first", async (t) => {
+    const links = project(t, {
+      "Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+      "a/Cargo.toml": '[package]\nname = "types"\n',
+      "a/src/lib.rs": "pub enum Lang { Go }\nimpl Lang { pub fn tag(&self) {} }\n",
+      "b/Cargo.toml": '[package]\nname = "app"\n[dependencies]\ntypes = { path = "../a" }\n',
+      "b/src/lib.rs": "pub use types::*;\nfn run(a: Option<String>, l: &Lang) {\n    use Lang::*;\n    missing();\n    l.tag();\n}\n",
+    });
+    assert.deepEqual(await links("b/src/lib.rs"), ["run -> a/src/lib.rs#Lang.tag"]);
+  });
+
   it("reads long call chains in reasonable time", async (t) => {
     const chain = Array.from({ length: 80 }, (_, i) => `.route("/${i}", get(f))`).join("\n");
     const links = project(t, { "Cargo.toml": '[package]\nname = "web"\n', "src/lib.rs": `fn f() {}\nfn app() { Router::new()\n${chain}; }\n` });

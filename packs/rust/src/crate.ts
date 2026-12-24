@@ -1,3 +1,4 @@
+import { declarationsOnly } from "./brief.js";
 import type { RepoFiles } from "@kolid/kernel/graph-types";
 import { kid, kidOf, NominalResolver, parseSource, type Decl, type Entity, type Env, type Expr, type Ref, type Syn, type Type } from "@kolid/syntax";
 
@@ -297,6 +298,17 @@ export function readItems(src: string, items: readonly Syn[], module: Module, si
   });
 }
 
+/** What `readItems` finds of these in a file whose bodies were left out. */
+function addNestedUses(src: string, items: readonly Syn[], module: Module, moduleAt: (id: string) => Module | undefined): void {
+  for (const n of items) {
+    if (/^(?:function|impl|trait)_item$/.test(n.type)) nestedUses(src, n, module);
+    const name = n.type === "mod_item" ? kid(n, "name") : undefined;
+    const body = name === undefined ? undefined : kid(n, "body");
+    const inner = body === undefined || name === undefined ? undefined : moduleAt(`${module.id}::${textOf(src, name)}`);
+    if (body !== undefined && inner !== undefined) addNestedUses(src, body.kids, inner, moduleAt);
+  }
+}
+
 function nestedUses(src: string, n: Syn, module: Module): void {
   for (const k of n.kids) {
     if (k.type === "use_declaration") {
@@ -345,6 +357,8 @@ export class Crates {
   private readonly modules = new Map<string, Module | undefined>();
   private readonly loaded = new Set<string>();
   private readonly texts = new Map<string, string>();
+  /** Files read without their function bodies. */
+  private readonly brief = new Set<string>();
   private readonly found = new Map<string, Entity | undefined>();
   private readonly names = new Map<string, Map<string, string>>();
   readonly resolver = new NominalResolver({
@@ -372,7 +386,13 @@ export class Crates {
       this.texts.set(file, text);
       for (const m of [module, ...sink.modules]) this.modules.set(m.id, m);
       sink.impls.forEach((i) => this.attach(i));
+    } else if (this.brief.has(file)) {
+      const module = this.modules.get(file);
+      if (module !== undefined) addNestedUses(text, root.kids, module, (id) => this.modules.get(id));
+      // Names of this file may have been looked up before its inner `use` lines were known.
+      this.found.clear();
     }
+    this.brief.delete(file);
     return root;
   }
 
@@ -388,6 +408,17 @@ export class Crates {
   private enter(root: string): void {
     if (this.loaded.has(root)) return;
     this.loaded.add(root);
+    // Reading a crate asks questions of its own, which must not count as part of the one being answered.
+    const outer = this.asked;
+    this.asked = undefined;
+    try {
+      this.readCrate(root);
+    } finally {
+      this.asked = outer;
+    }
+  }
+
+  private readCrate(root: string): void {
     const impls: Implementation[] = [];
     const queue: Array<{ file: string; parent?: string | undefined }> = [{ file: root }];
     for (const { file, parent } of queue) {
@@ -396,8 +427,10 @@ export class Crates {
       if (text === undefined) continue;
       const module = this.module(file, root, parent);
       const sink = { modules: [] as Module[], impls };
-      readItems(text, parseSource("rust", file, text).kids, module, sink);
+      const brief = declarationsOnly(text);
+      readItems(brief, parseSource("rust", file, brief).kids, module, sink);
       this.texts.set(file, text);
+      this.brief.add(file);
       for (const m of [module, ...sink.modules]) {
         this.modules.set(m.id, m);
         for (const [name, at] of m.children) {
@@ -503,7 +536,8 @@ export class Crates {
 
   /**
    * Glob imports form cycles, so one question may meet itself. Within a question each module is asked
-   * once; an answer of "nothing" is only final when the whole question ended that way.
+   * once. "Nothing" on the way may only mean that the question met itself, so only the answer to the
+   * whole question is kept.
    */
   private once(key: string, find: () => Entity | undefined): Entity | undefined {
     if (this.found.has(key)) return this.found.get(key);
@@ -514,7 +548,7 @@ export class Crates {
     try {
       const found = find();
       if (found !== undefined) this.found.set(key, found);
-      else if (outermost) for (const k of asked) if (!this.found.has(k)) this.found.set(k, undefined);
+      else if (outermost) this.found.set(key, undefined);
       return found;
     } finally {
       if (outermost) this.asked = undefined;
