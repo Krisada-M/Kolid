@@ -18,4 +18,4 @@
   | NestJS (2,600 files) | 7.6 s to 6.4 s | 36 to 11 MB | not compared |
   | caddy (430 files) | 5.4 s to 3.3 s | 15 to 5 MB | not compared |
 
-  Threads use more memory, since each has its own parsers. Machines with one core gain only the rest.
+  Threads use more memory, since each has its own parsers: indexing coder peaks at 2.1 GB with two and 1.2 GB with one. No thread is started without 1 GB free for it. Machines with one core gain only the rest.

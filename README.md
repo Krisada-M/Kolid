@@ -149,10 +149,12 @@ For agents without hooks, and for pull requests from people:
 - **Callers named correctly, against the TypeScript compiler:** 100% of functions and 96.5% of methods in NestJS; 99.9% and 91.2% in Vue. CI fails if these drop. [Script](evals/callgraph/run.mjs)
 - **Calls linked in other languages**, on projects not used to write the rules: Python 94.2% and 91.7% (rich, celery), Go 95.7% and 99.9% (gin, caddy), Rust 91.2% and 79.6% (fd, axum). [Method](evals/languages/README.md)
 - **Test selection:** keeps 99.1% to 99.9% of the tests that really run the edited function, measured with per-test coverage. In NestJS the average selection falls from 91 files to 47. [Method](evals/affected/README.md)
+- **Speed:** on two cores, 7,500 files (coder) are indexed in 38 s into 73 MB. After an edit there, `kolid diff` takes 1.7 s. [Details](docs/adr/0005-smaller-store-and-threads.md)
 - **Not measured yet:** how much it reduces broken work by real agents. [The runner is ready](evals/agent/README.md)
 
 ## Limits
 
+- Indexing uses up to four threads, and up to about 1 GB of memory for each in a large repository. Set `KOLID_WORKERS=1` to use less.
 - The gate is a guardrail, not a sandbox. After `hooks.stopMaxRetries` blocks (2 by default) the agent may stop.
 - An agent that sets out to forge the test record can do it. `kolid verify` in CI is the check that counts.
 - Test selection can miss code that nothing in the source names, such as code a compiler generates. Run the full suite in CI.

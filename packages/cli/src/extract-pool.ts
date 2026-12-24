@@ -8,11 +8,13 @@ import type { ExtractWorkerData } from "./extract-worker.js";
 /** Each thread starts its own parsers and reads shared imports again, so small repositories gain nothing. */
 const MIN_FILES = 400;
 const MAX_WORKERS = 4;
+/** Room to leave for each: one takes up to 900 MB in a repository of 7,500 files. */
+const BYTES_PER_WORKER = 1024 ** 3;
 
 function workerCount(files: number): number {
   const asked = Number(process.env["KOLID_WORKERS"]);
   if (Number.isInteger(asked) && asked > 0) return asked;
-  return files < MIN_FILES ? 1 : Math.min(MAX_WORKERS, availableParallelism());
+  return files < MIN_FILES ? 1 : Math.min(MAX_WORKERS, availableParallelism(), Math.floor(process.availableMemory() / BYTES_PER_WORKER));
 }
 
 /** Undefined when one thread is enough. Plugins run code of their own and stay in the main thread. */
