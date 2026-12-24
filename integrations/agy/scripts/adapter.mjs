@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function inside(root, path) {
   const rel = relative(root, path);
@@ -36,7 +37,27 @@ function statusLine(run) {
   return `kolid · ${pct}% COVERED · ${outdated ? `STALE INDEX · ${sync}` : sync}`;
 }
 
+function globalStyleMode() {
+  const configHome = process.env.XDG_CONFIG_HOME?.trim();
+  const envHome = process.env.HOME?.trim();
+  const path = configHome && isAbsolute(configHome)
+    ? join(configHome, "kolid", "style.json")
+    : join(envHome && isAbsolute(envHome) ? envHome : homedir(), ".config", "kolid", "style.json");
+  try {
+    const dir = lstatSync(dirname(path), { throwIfNoEntry: false });
+    if (dir && !dir.isDirectory()) return undefined;
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined;
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    return ["strict", "warn", "off"].includes(parsed.mode) ? parsed.mode : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function styleResult(run, state, cwd, root) {
+  const mode = globalStyleMode();
+  if (mode === "off" || mode === "warn") return;
   const tool = state.toolCall;
   const path = tool?.args?.Path;
   if (state.error || typeof state.result !== "string" ||

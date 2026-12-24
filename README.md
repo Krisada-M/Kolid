@@ -51,7 +51,7 @@ agy plugin validate --strict ./integrations/agy
 agy plugin install ./integrations/agy
 ```
 
-Open `/hooks` in a new `agy` session. The plugin checks the current Git workspace only, and only if it has a regular `kolid.json` at its root. If `style` is configured, it reports findings on the edited file without changing the baseline. The Stop hook asks the agent to continue at most once if the ratchet or configured proof check fails. It does not run repository-supplied checkers.
+Open `/hooks` in a new `agy` session. The plugin checks the current Git workspace only, and only if it has a regular `kolid.json` at its root. If `style` is configured, it reports findings on the edited file without changing the baseline unless the global style mode in `$XDG_CONFIG_HOME/kolid/style.json` (or `~/.config/kolid/style.json`) is set to `warn` or `off`. The Stop hook asks the agent to continue at most once if the ratchet or configured proof check fails. It does not run repository-supplied checkers.
 
 For an optional CLI footer, enter this in `agy`:
 

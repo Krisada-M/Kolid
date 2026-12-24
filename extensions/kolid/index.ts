@@ -3,8 +3,10 @@
  * Loaded by omp without a build step, so it imports only `node:*` and types the omp API structurally.
  */
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 
 const STATUS_KEY = "kolid";
 const DEBOUNCE_MS = 400;
@@ -215,10 +217,69 @@ function defaultMode(cwd: string): StyleMode {
   }
 }
 
-// omp binds this module once per session, subagents included: `/kolid-style` must reach all of them.
-const overrides = new Map<string, StyleMode>();
-// Isolated subagents run in a worktree whose path matches no key above.
-let lastOverride: StyleMode | undefined;
+/** Shared with the Antigravity adapter (`integrations/agy/scripts/adapter.mjs`). */
+function globalStylePath(): string {
+  const configHome = process.env["XDG_CONFIG_HOME"]?.trim();
+  if (configHome && isAbsolute(configHome)) return join(configHome, "kolid", "style.json");
+  const envHome = process.env["HOME"]?.trim();
+  const home = envHome && isAbsolute(envHome) ? envHome : homedir();
+  return join(home, ".config", "kolid", "style.json");
+}
+
+function readGlobalStyleMode(): StyleMode | undefined {
+  const path = globalStylePath();
+  try {
+    const dir = lstatSync(dirname(path), { throwIfNoEntry: false });
+    if (dir !== undefined && !dir.isDirectory()) return undefined;
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined;
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const mode = (parsed as { mode?: unknown }).mode;
+    return MODES.find((candidate) => candidate === mode);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeGlobalStyleMode(mode: StyleMode): { ok: true } | { ok: false; error: string } {
+  const path = globalStylePath();
+  const dir = dirname(path);
+  let tmpPath: string | undefined;
+  try {
+    const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+    if (dirStat !== undefined && !dirStat.isDirectory()) return { ok: false, error: `Refusing to write through non-directory: ${dir}` };
+    const fileStat = lstatSync(path, { throwIfNoEntry: false });
+    if (fileStat !== undefined && !fileStat.isFile()) return { ok: false, error: `Refusing to overwrite non-regular file: ${path}` };
+
+    let existing: Record<string, unknown> = {};
+    if (fileStat !== undefined) {
+      const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return { ok: false, error: `Expected JSON object in ${path}` };
+      }
+      existing = parsed as Record<string, unknown>;
+    }
+
+    mkdirSync(dir, { recursive: true });
+    tmpPath = join(dir, `.style.json.kolid-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
+    writeFileSync(tmpPath, `${JSON.stringify({ ...existing, mode }, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      ...(fileStat !== undefined ? { mode: fileStat.mode & 0o777 } : {}),
+    });
+    renameSync(tmpPath, path);
+    return { ok: true };
+  } catch (error) {
+    if (tmpPath !== undefined) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Preserve the original error.
+      }
+    }
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 type ExtensionContext = {
   cwd: string;
@@ -278,8 +339,7 @@ export default function kolidExtension(pi: ExtensionAPI): void {
   let guide: { path: string; mtimeMs: number; text: string } | undefined;
   const reported = new WeakSet<StyleFindings>();
 
-  const modeOf = ({ cwd, agent }: ExtensionContext): StyleMode =>
-    overrides.get(cwd) ?? (agent?.kind === "sub" ? lastOverride : undefined) ?? defaultMode(cwd);
+  const modeOf = ({ cwd }: ExtensionContext): StyleMode => readGlobalStyleMode() ?? defaultMode(cwd);
 
   function readGuide(ctx: ExtensionContext): string | undefined {
     try {
@@ -545,8 +605,11 @@ export default function kolidExtension(pi: ExtensionAPI): void {
       const mode = MODES.find((candidate) => candidate === value);
       track(ctx);
       if (mode) {
-        overrides.set(ctx.cwd, mode);
-        lastOverride = mode;
+        const saved = writeGlobalStyleMode(mode);
+        if (!saved.ok) {
+          ctx.ui.notify(`Kolid style: ${saved.error}`, "error");
+          return;
+        }
         if (ctx.hasUI) void request(ctx);
       } else if (value) ctx.ui.notify(`Usage: /kolid-style [${MODES.join("|")}]`, "warning");
       ctx.ui.notify(`Kolid style: ${modeOf(ctx)}`, "info");

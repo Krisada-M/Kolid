@@ -59,6 +59,7 @@ function fakeKolid(t: TestContext): void {
   chmodSync(join(bin, "kolid"), 0o755);
   env(t, "PATH", bin);
   env(t, "NO_COLOR", undefined);
+  env(t, "XDG_CONFIG_HOME", fixture(t));
 }
 
 function styled(cwd: string, guide = "Prefer named exports.\n"): string {
@@ -553,17 +554,63 @@ test("subagents without a status line still get the strict gate", async (t) => {
   assert.deepEqual(h.statuses, []);
 });
 
-test("/kolid-style reaches a subagent isolated in its own worktree", async (t) => {
+test("/kolid-style persists globally across sessions, worktrees, and subagents", async (t) => {
   fakeKolid(t);
+  const configFile = join(process.env["XDG_CONFIG_HOME"]!, "kolid", "style.json");
   const main = harness(styled(fixture(t)));
   main.command("off");
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), { mode: "off" });
+
   const worktree = styled(fixture(t));
   const isolated = harness(worktree, { hasUI: false, kind: "sub" });
   assert.equal(isolated.emit("before_agent_start", { systemPrompt: ["base"] }), undefined);
   assert.equal(await isolated.edit(), undefined);
   assert.equal(isolated.timeouts.size, 0);
+
   const other = harness(worktree);
-  assert.ok(other.emit("before_agent_start", { systemPrompt: ["base"] }), "another main session keeps its own default");
+  assert.equal(other.emit("before_agent_start", { systemPrompt: ["base"] }), undefined);
+  other.command("");
+  assert.equal(other.notices.at(-1), "Kolid style: off");
+
+  // Extra keys in style.json are preserved when updating mode.
+  writeFileSync(configFile, JSON.stringify({ mode: "off", custom: true }));
+  other.command("warn");
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), { mode: "warn", custom: true });
+
+  // Corrupt JSON, non-object JSON, or symlink aborts without overwriting the target.
+  for (const invalid of ["{broken", "[]"]) {
+    writeFileSync(configFile, invalid);
+    other.command("strict");
+    assert.match(other.notices.at(-1)!, /^Kolid style: /);
+    assert.equal(readFileSync(configFile, "utf8"), invalid);
+  }
+
+  const target = join(fixture(t), "real.json");
+  writeFileSync(target, JSON.stringify({ mode: "off" }));
+  await rm(configFile);
+  symlinkSync(target, configFile);
+  other.command("strict");
+  assert.match(other.notices.at(-1)!, /non-regular file/);
+  assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { mode: "off" });
+
+  // A symlinked config directory is refused on both reads and writes.
+  const linkedConfig = fixture(t);
+  const realDir = fixture(t);
+  writeFileSync(join(realDir, "style.json"), JSON.stringify({ mode: "off" }));
+  symlinkSync(realDir, join(linkedConfig, "kolid"));
+  env(t, "XDG_CONFIG_HOME", linkedConfig);
+  other.command("strict");
+  assert.match(other.notices.at(-1)!, /non-directory/);
+  assert.deepEqual(JSON.parse(readFileSync(join(realDir, "style.json"), "utf8")), { mode: "off" });
+  other.command("");
+  assert.equal(other.notices.at(-1), "Kolid style: strict", "symlinked config dir is ignored on read");
+
+  // Relative XDG_CONFIG_HOME is ignored per XDG spec and falls back to HOME.
+  const home = fixture(t);
+  env(t, "HOME", home);
+  env(t, "XDG_CONFIG_HOME", "relative-config");
+  other.command("warn");
+  assert.deepEqual(JSON.parse(readFileSync(join(home, ".config", "kolid", "style.json"), "utf8")), { mode: "warn" });
 });
 
 test("/kolid-style switches between strict, warn, and off", async (t) => {
@@ -594,6 +641,7 @@ test("/kolid-style switches between strict, warn, and off", async (t) => {
 });
 
 test("default mode follows the project's style guide or kolid.json style", (t) => {
+  env(t, "XDG_CONFIG_HOME", fixture(t));
   const mode = (cwd: string) => {
     const h = harness(cwd);
     h.command("");
@@ -607,6 +655,7 @@ test("default mode follows the project's style guide or kolid.json style", (t) =
 });
 
 test("the style guide is injected once, cached by mtime, and never read through a symlink", (t) => {
+  env(t, "XDG_CONFIG_HOME", fixture(t));
   const cwd = styled(fixture(t), "first guide\n");
   const guide = join(cwd, ".kolid", "style.md");
   const h = harness(cwd);

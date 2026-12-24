@@ -15,7 +15,13 @@ test("global agy adapter checks each configured Git workspace without crossing r
   const bin = join(temp, "bin");
   mkdirSync(bin);
   symlinkSync(cli, join(bin, "kolid"));
-  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, XDG_CACHE_HOME: join(temp, "cache") };
+  const configHome = join(temp, "config");
+  const env = {
+    ...process.env,
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    XDG_CACHE_HOME: join(temp, "cache"),
+    XDG_CONFIG_HOME: configHome,
+  };
   const config = JSON.stringify({ version: 1, domains: { ts: true }, style: { exports: { forbidDefaultExport: true } } });
   const repo = (name: string) => {
     const cwd = join(temp, name);
@@ -29,9 +35,9 @@ test("global agy adapter checks each configured Git workspace without crossing r
   const second = repo("second");
   const skipped = repo("no-config");
   for (const cwd of [first, second]) writeFileSync(join(cwd, "kolid.json"), config);
-  const invoke = (mode: string, state: object, projectDir = "") => {
+  const invoke = (mode: string, state: object, projectDir = "", extraEnv: Record<string, string> = {}) => {
     const result = spawnSync(process.execPath, [script, mode], {
-      cwd: temp, env: { ...env, CLAUDE_PROJECT_DIR: projectDir }, encoding: "utf8", input: JSON.stringify(state),
+      cwd: temp, env: { ...env, CLAUDE_PROJECT_DIR: projectDir, ...extraEnv }, encoding: "utf8", input: JSON.stringify(state),
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
@@ -62,6 +68,34 @@ test("global agy adapter checks each configured Git workspace without crossing r
   const stop = { cwd: second, workspacePaths: [second], fullyIdle: true, executionNum: 0, terminationReason: "NO_TOOL_CALL" };
   assert.equal(JSON.parse(invoke("stop", stop, first)).decision, "continue");
   assert.equal(JSON.parse(invoke("stop", { ...stop, continuationActive: true })).decision, "allow");
+
+  // Global style mode from $XDG_CONFIG_HOME/kolid/style.json controls style feedback on edits.
+  const styleConfig = join(configHome, "kolid", "style.json");
+  mkdirSync(join(configHome, "kolid"), { recursive: true });
+  for (const mode of ["off", "warn"]) {
+    writeFileSync(styleConfig, JSON.stringify({ mode }));
+    assert.equal(invoke("style", edit(second, second, "src/bad.ts")), "{}", `mode=${mode}`);
+  }
+  writeFileSync(styleConfig, JSON.stringify({ mode: "strict" }));
+  assert.match(invoke("style", edit(second, second, "src/bad.ts")), /kolid-style.*src\/bad\.ts/);
+  for (const invalid of ["{broken", "[]"]) {
+    writeFileSync(styleConfig, invalid);
+    assert.match(invoke("style", edit(second, second, "src/bad.ts")), /kolid-style.*src\/bad\.ts/);
+  }
+  rmSync(styleConfig);
+  const target = join(temp, "linked-style.json");
+  writeFileSync(target, JSON.stringify({ mode: "off" }));
+  symlinkSync(target, styleConfig);
+  assert.match(invoke("style", edit(second, second, "src/bad.ts")), /kolid-style.*src\/bad\.ts/);
+  // Relative XDG_CONFIG_HOME is ignored per XDG spec and falls back to HOME.
+  const relHome = join(temp, "rel-home");
+  mkdirSync(join(relHome, ".config", "kolid"), { recursive: true });
+  writeFileSync(join(relHome, ".config", "kolid", "style.json"), JSON.stringify({ mode: "off" }));
+  assert.equal(
+    invoke("style", edit(second, second, "src/bad.ts"), "", { XDG_CONFIG_HOME: "relative-config", HOME: relHome }),
+    "{}",
+  );
+
   writeFileSync(join(second, "src", "bad.ts"), "export const fixed = 2;\n");
   assert.equal(JSON.parse(invoke("stop", stop)).decision, "allow");
 });
