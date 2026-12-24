@@ -22,12 +22,13 @@ function repo(t: TestContext, files: Record<string, string>) {
   git("add", "-A");
   git("commit", "-qm", "base");
   const env = { ...process.env, CLAUDE_PROJECT_DIR: "", XDG_CACHE_HOME: cache, NODE_NO_WARNINGS: "1" };
-  const kolid = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env, encoding: "utf8", input: "" });
+  const run = (args: string[], more: Record<string, string> = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: { ...env, ...more }, encoding: "utf8", input: "" });
+  const kolid = (...args: string[]) => run(args);
   const stop = (session = "s", active = false) =>
     spawnSync(process.execPath, [CLI, "hook", "stop"], {
       cwd: root, env, encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: session, stop_hook_active: active }),
     });
-  return { root, write, git, kolid, stop, read: (p: string) => readFileSync(join(root, p), "utf8") };
+  return { root, write, git, run, kolid, stop, read: (p: string) => readFileSync(join(root, p), "utf8") };
 }
 
 const config = (extra: object) => JSON.stringify({ version: 1, baseRef: "main", domains: {}, ...extra });
@@ -155,6 +156,38 @@ describe("Proof of Done", () => {
     assert.ok(affected().includes("tests/test_two.py"));
     r.write("app/core.py", r.read("app/core.py").replace("return 1", "return 3"));
     assert.deepEqual(affected(), ["tests/test_two.py", "tests/test_value.py"]);
+  });
+
+  it("verifies every test that reaches the edited file unless told to go by function", (t) => {
+    const two = {
+      ...files,
+      "src/price.ts": "export const price = () => 1;\nexport const tax = () => 1;\n",
+      "test/tax.test.ts": 'import { tax } from "../src/price";\ntax();\n',
+    };
+    const edit = "export const price = () => 2;\nexport const tax = () => 1;\n";
+    const r = repo(t, two);
+    r.write("src/price.ts", edit);
+    assert.equal(r.kolid("affected").stdout, "test/cart.test.ts\n");
+    assert.equal(r.kolid("affected", "--by-file").stdout, "test/cart.test.ts\ntest/tax.test.ts\n");
+    assert.match(r.kolid("verify").stdout, /check\.cjs test\/cart\.test\.ts test\/tax\.test\.ts/);
+
+    const narrow = repo(t, { ...two, "kolid.json": config({ proof: { command: "node check.cjs {files}", selection: "symbol" } }) });
+    narrow.write("src/price.ts", edit);
+    assert.match(narrow.kolid("verify").stdout, /check\.cjs test\/cart\.test\.ts\n/);
+    narrow.write("kolid.json", config({ proof: { command: "true", selection: "none" } }));
+    assert.match(narrow.kolid("verify").stderr, /proof\.selection/);
+  });
+
+  it("indexes to the same graph with any number of threads", (t) => {
+    const many = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`src/m${i}.ts`, `import { f${(i + 7) % 150} } from "./m${(i + 7) % 150}";\nexport const f${i} = () => f${(i + 7) % 150}();\n`]));
+    const graph = (threads: string) => {
+      const r = repo(t, { ...many, "kolid.json": config({}), "a.go": "package a\n\nfunc A() { B() }\n", "b.go": "package a\n\nfunc B() {}\n" });
+      const out = r.run(["index"], { KOLID_WORKERS: threads });
+      assert.equal(out.status, 0, out.stderr);
+      return /graph: .*/.exec(out.stdout + out.stderr)?.[0];
+    };
+    assert.match(graph("1") ?? "", /nodes/);
+    assert.equal(graph("3"), graph("1"));
   });
 
   it("blocks until the tests pass on this exact code", (t) => {

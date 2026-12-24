@@ -88,11 +88,11 @@ ORM query calls such as `prisma.user.findMany()` are left to the compiler; Kolid
 ```
 
 ```bash
-kolid affected     # test files that reach the current change
-kolid verify       # runs them and records the result for this exact code
+kolid affected     # test files that can run the functions you edited
+kolid verify       # runs every test that reaches the edited files and records the result
 ```
 
-Tests are chosen by what they can run, not by file: editing one function of a shared file selects the tests that reach that function. An edit to top-level statements selects everything that loads the file.
+`kolid affected` is the short list for quick runs while you edit. It misses 0.1% to 0.9% of the tests that really run the edited function, so `kolid verify` also runs the tests that only load an edited file. To record evidence from the short list, set `"selection": "symbol"` in `proof`. `kolid affected --by-file` prints the long one.
 
 The Stop hook only compares the record with your code; it never runs a command from the repository. Any later edit, except to Markdown, makes the record stale. `{dirs}` passes directories instead, for `go test {dirs}`.
 

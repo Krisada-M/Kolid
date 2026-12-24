@@ -63,7 +63,7 @@ kolid index
 ```bash
 kolid setup claude --project   # หรือ codex, cursor: ติดตั้ง MCP, skills และ Stop hook
 kolid affected                 # เทสต์ที่ได้รับผลกระทบจากงานปัจจุบัน
-kolid verify                   # รันเทสต์เหล่านั้น แล้วบันทึกผลคู่กับโค้ดชุดนี้
+kolid verify                   # รันทุกเทสต์ที่ไปถึงไฟล์ที่แก้ แล้วบันทึกผลคู่กับโค้ดชุดนี้
 kolid style learn              # เสนอกฎจากธรรมเนียมของ repo; รับด้วย --accept <id>
 ```
 
@@ -75,7 +75,7 @@ Stop hook จะบล็อกเมื่อ:
 
 `kolid diff` เตือนเพิ่มโดยไม่บล็อก: endpoint ที่หายจาก OpenAPI, key ที่หายจาก `config/*.json` และฟังก์ชันใหม่ที่ซ้ำกับของเดิม (`DUPLICATE`)
 
-`kolid affected` เลือกเทสต์จากฟังก์ชันที่แก้ ไม่ใช่ทั้งไฟล์ ภาษาที่ติดตามการเรียกได้คือ TypeScript, JavaScript, Python, Go และ Rust
+`kolid affected` เลือกเทสต์จากฟังก์ชันที่แก้ ใช้รันเร็ว ๆ ระหว่างแก้งาน ส่วน `kolid verify` รันทุกเทสต์ที่ไปถึงไฟล์ที่แก้ เพื่อลดโอกาสหลุด ถ้าต้องการให้ด่านใช้ชุดเล็กด้วย ให้ตั้ง `"selection": "symbol"` ใน `proof` ภาษาที่ติดตามการเรียกได้คือ TypeScript, JavaScript, Python, Go และ Rust
 
 ### 2. วิเคราะห์กราฟโค้ด
 ```bash

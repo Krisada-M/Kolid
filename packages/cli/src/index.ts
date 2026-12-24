@@ -174,7 +174,7 @@ async function runCommand(
     }
     case "affected": {
       const { runAffectedCommand } = await import("./commands/proof.js");
-      return runAffectedCommand(cwd, { json: rest.includes("--json") });
+      return runAffectedCommand(cwd, { json: rest.includes("--json"), byFile: rest.includes("--by-file") });
     }
     case "verify": {
       const { runVerifyCommand } = await import("./commands/proof.js");
