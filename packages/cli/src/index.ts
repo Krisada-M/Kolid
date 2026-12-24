@@ -185,8 +185,8 @@ async function runCommand(
       return runAffectedCommand(cwd, { json: rest.includes("--json"), byFile: rest.includes("--by-file") });
     }
     case "verify": {
-      const { runVerifyCommand } = await import("./commands/proof.js");
-      return runVerifyCommand(cwd);
+      const { runVerifyCommand, probeCount } = await import("./commands/proof.js");
+      return runVerifyCommand(cwd, { probe: probeCount(rest) });
     }
     case "plugin": {
       const { runPluginCommand } = await import("./commands/plugin.js");
@@ -202,6 +202,10 @@ async function runCommand(
       process.stderr.write("Usage: kolid baseline merge <base> <ours> <theirs> [path]\n");
       return 1;
     }
+    case "scope": {
+      const { runScopeCommand } = await import("./commands/scope.js");
+      return runScopeCommand(rest, cwd);
+    }
     case "doctor": {
       const { runDoctorCommand } = await import("./commands/doctor.js");
       return runDoctorCommand(cwd);
@@ -212,7 +216,7 @@ async function runCommand(
     }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, style, plugin, baseline, setup, doctor\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, scope, style, plugin, baseline, setup, doctor\n`,
       );
       return 1;
   }

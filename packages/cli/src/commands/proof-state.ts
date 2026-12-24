@@ -7,6 +7,8 @@ import { readKolidConfig, writeFileAtomic, type KolidProofConfig } from "@kolid/
 import { changedLines } from "@kolid/store";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
+export const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/*.rs"];
+
 export interface Evidence {
   /** Fingerprint of every change since the base, except prose. */
   stamp: string;
@@ -14,6 +16,8 @@ export interface Evidence {
   exitCode: number;
   files: string[];
   at: string;
+  /** Mistakes put into the change that no test noticed. */
+  unnoticed?: string[] | undefined;
 }
 
 function git(root: string, args: string[]): Buffer {
@@ -114,5 +118,7 @@ export async function checkProof(cwd: string): Promise<ProofVerdict | undefined>
     return { missing: `"proof.command" differs from the base branch ("${agreed}"); a person has to approve that change`, waive };
   }
   if (evidence.exitCode !== 0) return { missing: `the affected tests failed (exit ${evidence.exitCode})`, waive };
-  return evidence.files.length === 0 ? { note: "no test reaches the changed files", waive } : { waive };
+  if (evidence.files.length === 0) return { note: "no test reaches the changed files", waive };
+  const { unnoticed = [] } = evidence;
+  return unnoticed.length === 0 ? { waive } : { note: `the tests pass but do not notice ${unnoticed.length} mistake(s) put into this change, such as ${unnoticed[0]}`, waive };
 }

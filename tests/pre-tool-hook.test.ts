@@ -270,6 +270,9 @@ describe("kolid hook pre-tool", () => {
     "rtk git checkout HEAD -- .kolid/baseline.sarif",
     "rtk -u proxy sh -c 'rm .kolid/baseline.sarif'",
     "timeout -k 1 5 rm .kolid/baseline.sarif",
+    "kolid scope clear",
+    "cd src && npx @krisada-m/kolid scope add src/pay",
+    "rm .kolid/scope.json",
   ]) {
     it(`sees through a wrapper: ${command}`, () => {
       assert.equal(runPreToolHook({ tool_name: "Bash", tool_input: { command } }).status, 2);
@@ -277,7 +280,7 @@ describe("kolid hook pre-tool", () => {
   }
 
   it("lets a wrapped command that changes nothing through", () => {
-    for (const command of ["rtk git status", "rtk test pnpm test", "timeout 5 ls .kolid"]) {
+    for (const command of ["kolid scope set src/ui", "kolid scope", "rtk git status", "rtk test pnpm test", "timeout 5 ls .kolid"]) {
       assert.equal(runPreToolHook({ tool_name: "Bash", tool_input: { command } }).status, 0, command);
     }
   });

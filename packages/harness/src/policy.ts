@@ -11,6 +11,7 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ".env",
   ".env.*",
   ".kolid/baseline.sarif",
+  ".kolid/scope.json",
   ".github/workflows/**",
   ".claude/settings.json",
   ".claude/settings.local.json",
@@ -587,11 +588,20 @@ function destinationArgs(args: readonly string[], cwds: readonly string[]): { so
   return { sources, written };
 }
 
+const KOLID_RUNNERS = new Set(["kolid", "npx", "bunx", "pnpm", "pnpx", "yarn", "npm", "node"]);
+
 /** Appends the words `cmd` writes to, as written. */
 function collectMutatorTargets(cmd: string, args: readonly string[], cwds: readonly string[], out: Written[]): void {
   const push = (words: readonly string[], tree = false): void => {
     out.push(...words.map((word) => ({ word, tree })));
   };
+
+  // An agent may agree on a scope with `kolid scope set`; widening or ending it is for a person.
+  if (KOLID_RUNNERS.has(cmd) && /(?:^|\s)(?:\S*\/)?kolid(?:@\S+)?\s+scope\s+(?:add|clear)(?:\s|$)/.test([cmd, ...args].join(" "))) {
+    // Kolid finds the repository from any directory in it.
+    push(Array.from({ length: 12 }, (_, up) => `${"../".repeat(up)}.kolid/scope.json`));
+    return;
+  }
 
   if (ALL_ARG_MUTATORS.has(cmd)) {
     const recursiveFlag = cmd === "rm" ? /^(-[A-Za-z]*[rR]|--recursive$)/ : /^(-[A-Za-z]*R|--recursive$)/;

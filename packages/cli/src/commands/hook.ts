@@ -207,7 +207,7 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
           return {
             passed: outcome.exitCode === 0 && proof?.missing === undefined,
             unproven: proof?.missing,
-            note: proof?.note,
+            note: [proof?.note, ...(outcome.notes.length > 0 ? [`a person should look at ${outcome.notes.slice(0, 5).join("; ")}${outcome.notes.length > 5 ? `; and ${outcome.notes.length - 5} more` : ""}`] : [])].filter((n) => n !== undefined).join(". ") || undefined,
             blockingCount: outcome.blockingCount,
             shrunkCount: outcome.shrunkCount,
             details: outcome.stderr.trim().length > 0 ? outcome.stderr.trim().split("\n") : [],

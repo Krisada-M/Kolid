@@ -213,6 +213,7 @@
     },
     "contracts": { "type": "boolean" },
     "duplicates": { "type": "boolean" },
+    "standards": { "enum": ["off", "warn", "block"], "default": "warn", "description": "Changes that make checks easier to pass: skipped or removed tests, fewer assertions, silenced checks, swallowed errors." },
     "proof": {
       "type": "object",
       "additionalProperties": false,
@@ -225,6 +226,8 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "probes": { "type": "integer", "minimum": 0, "maximum": 200, "default": 0, "description": "Small mistakes kolid verify puts into a copy of the change to see if the tests notice." },
+        "probeSeconds": { "type": "integer", "minimum": 0, "maximum": 3600, "default": 120 },
         "selection": {
           "enum": ["file", "symbol"],
           "default": "file",

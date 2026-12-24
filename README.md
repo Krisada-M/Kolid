@@ -96,6 +96,27 @@ kolid verify       # runs every test that reaches the edited files and records t
 
 The Stop hook only compares the record with your code; it never runs a command from the repository. Any later edit, except to Markdown, makes the record stale. `{dirs}` passes directories instead, for `go test {dirs}`.
 
+Passing tests may still check nothing. `kolid verify --probe` puts small mistakes into a copy of your change, one at a time, and lists those that no test noticed:
+
+```text
+[kolid probe] 12 tried, 11 noticed, 1 not.
+  src/utils/ipaddr.ts:180 "true" changed to "false", and every test still passed
+```
+
+It never touches your files. Some mistakes change nothing that matters, so this is a hint and does not block. `"probes": 10` in `proof` does it on every `kolid verify`, for up to `probeSeconds` (120).
+
+### Standards that only go down
+
+`kolid check` and the Stop hook point out changes that make checks easier to pass: a test skipped or removed, fewer assertions, `@ts-ignore` and its like without a reason, an empty `catch`. Moved code does not count. `"standards": "block"` blocks them, `"off"` turns this off.
+
+### Task scope
+
+```bash
+kolid scope set src/ui      # this task may change src/ui, and tests
+```
+
+Until `kolid scope clear`, the Stop hook blocks changes anywhere else, committed or not. With the write guard installed (`kolid setup claude`), an agent can set a scope but not widen or clear it.
+
 ### Rules from your own code
 
 ```bash
@@ -110,6 +131,16 @@ imports:packages/common->packages/core
 ```
 
 Nothing changes until you accept a rule with `--accept <id>`. Existing exceptions stay; only new ones block. `kolid style init` adds a preset that follows your naming, and you can limit function length, nesting and parameters in `style.constraints`.
+
+## When something does not work
+
+```bash
+kolid doctor
+```
+
+It checks what an agent depends on: `kolid` on PATH, the MCP server, hooks, `kolid.json`, plugins and the index, and says how to fix what is wrong. `KOLID_DEBUG=1` adds stack traces to errors.
+
+A missing, outdated or damaged index is built again by itself. A checker plugin runs in its own process and has 60 seconds (`timeoutSeconds`); one that fails blocks with its reason. A domain plugin that fails on a file costs only that file.
 
 ## Code graph
 
@@ -164,6 +195,7 @@ For agents without hooks, and for pull requests from people:
 - An agent that sets out to forge the test record can do it. `kolid verify` in CI is the check that counts.
 - Test selection can miss code that nothing in the source names, such as code a compiler generates. Run the full suite in CI.
 - Rust code that leans on traits for foreign types, as in axum, has more missing links than the rest. A symbol with no linked callers is judged by who uses its name, marked `name_match`. It stays `UNKNOWN` when many symbols share the name.
+- `--probe` needs tests that load the source. It skips files whose tests run built output, and says so. In Go and Rust it cannot tell a mistake that does not compile from one that a test noticed, so it only makes mistakes that should compile.
 - `kolid verify` runs `proof.command` from `kolid.json`. Use it in repositories you trust, like any test script.
 
 ## Development

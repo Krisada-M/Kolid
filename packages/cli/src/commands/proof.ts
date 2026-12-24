@@ -7,11 +7,16 @@ import { globToRegExp } from "@kolid/harness/policy";
 import type { UnifiedReadView } from "@kolid/store";
 import { withCurrentGraph } from "./gate-graph.js";
 import type { ResolvedWorktreeStorePaths } from "./graph-paths.js";
-import { changedRanges, evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
+import { probe } from "./probe.js";
+import { changedRanges, DEFAULT_TEST_GLOBS, evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
 
-const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/*.rs"];
 /** Files per invocation, to stay below the platform's command-line limit. */
 const FILES_PER_RUN = 200;
+
+function testMatcher(proof: KolidProofConfig): (path: string) => boolean {
+  const globs = (proof.testGlobs ?? DEFAULT_TEST_GLOBS).map(globToRegExp);
+  return (path) => globs.some((g) => g.test(path));
+}
 
 /** By file adds the tests that only load an edited file, since following functions can miss a call. */
 function selectTests(view: UnifiedReadView, changed: readonly string[], proof: KolidProofConfig, paths: ResolvedWorktreeStorePaths, by: "file" | "symbol"): string[] {
@@ -23,8 +28,7 @@ function selectTests(view: UnifiedReadView, changed: readonly string[], proof: K
       return undefined;
     }
   };
-  const globs = (proof.testGlobs ?? DEFAULT_TEST_GLOBS).map(globToRegExp);
-  const isTest = (f: string): boolean => globs.some((g) => g.test(f));
+  const isTest = testMatcher(proof);
   const tests = new Set(selectTestFiles(view, changedRanges(paths, changed), { read, isTest }));
   if (by === "file") for (const f of affectedFiles(view, changed)) if (isTest(f)) tests.add(f);
   return [...tests]
@@ -49,8 +53,42 @@ export async function runAffectedCommand(cwd: string, options: { json: boolean; 
   });
 }
 
-export async function runVerifyCommand(cwd: string): Promise<number> {
-  return withCurrentGraph(cwd, (view, paths) => {
+const DEFAULT_PROBES = 10;
+const DEFAULT_PROBE_SECONDS = 120;
+
+/** `--probe` or `--probe=20`; undefined when the arguments do not ask. */
+export function probeCount(args: readonly string[]): number | undefined {
+  const flag = args.find((a) => a === "--probe" || a.startsWith("--probe="));
+  if (flag === undefined) return undefined;
+  const count = Number(flag.slice("--probe=".length) || DEFAULT_PROBES);
+  if (!Number.isInteger(count) || count < 1 || count > 200) throw new Error("--probe takes a number from 1 to 200");
+  return count;
+}
+
+/** Prints what the tests did not notice, and returns it for the record. */
+async function runProbe(view: UnifiedReadView, paths: ResolvedWorktreeStorePaths, proof: KolidProofConfig, changed: readonly string[], count: number): Promise<string[]> {
+  const isTest = testMatcher(proof);
+  const targets = changedRanges(paths, changed)
+    .filter(({ path }) => !isTest(path) && lstatSync(join(paths.worktreeRoot, path), { throwIfNoEntry: false })?.isFile() === true)
+    .map(({ path, ranges }) => ({ path, ranges, tests: selectTests(view, [path], proof, paths, "symbol") }));
+  process.stdout.write("[kolid probe] making small mistakes in a copy of your changes, to see if the tests notice...\n");
+  const report = await probe(targets, {
+    root: paths.worktreeRoot,
+    cacheRoot: paths.cacheRoot,
+    count,
+    budgetMs: (proof.probeSeconds ?? DEFAULT_PROBE_SECONDS) * 1000,
+    command: (tests) => expand(proof.command, tests),
+  });
+  if (report.impossible !== undefined) process.stdout.write(`[kolid probe] skipped: ${report.impossible}.\n`);
+  else process.stdout.write(`[kolid probe] ${report.tried} tried, ${report.tried - report.unnoticed.length} noticed, ${report.unnoticed.length} not.${report.outOfTime === true ? " Stopped at the time limit (proof.probeSeconds)." : ""}\n`);
+  const unnoticed = report.unnoticed.map((m) => `${m.path}:${m.line} "${m.from}" ${m.to === "" ? "removed" : `changed to "${m.to}"`}`);
+  for (const u of unnoticed) process.stdout.write(`  ${u}, and every test still passed\n`);
+  for (const s of report.skipped) process.stdout.write(`  ${s.path}: not tried, ${s.why}\n`);
+  return unnoticed;
+}
+
+export async function runVerifyCommand(cwd: string, options: { probe?: number | undefined } = {}): Promise<number> {
+  return withCurrentGraph(cwd, async (view, paths) => {
     const proof = paths.config?.proof;
     if (proof === undefined) {
       process.stderr.write('kolid verify: set "proof.command" in kolid.json first, for example "pnpm vitest run {files}"\n');
@@ -74,7 +112,9 @@ export async function runVerifyCommand(cwd: string): Promise<number> {
       process.stderr.write("kolid verify: files changed while the tests ran; run it again\n");
       return 1;
     }
-    const evidence: Evidence = { stamp: before.stamp, command: proof.command, exitCode, files, at: new Date().toISOString() };
+    const probes = options.probe ?? proof.probes ?? 0;
+    const unnoticed = exitCode === 0 && probes > 0 && before.changed.length > 0 ? await runProbe(view, paths, proof, before.changed, probes) : [];
+    const evidence: Evidence = { stamp: before.stamp, command: proof.command, exitCode, files, at: new Date().toISOString(), ...(unnoticed.length > 0 ? { unnoticed } : {}) };
     writeJson(evidencePath(paths, "evidence"), evidence);
     process.stdout.write(`[kolid verify] ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`}; recorded for this exact code.\n`);
     return exitCode;

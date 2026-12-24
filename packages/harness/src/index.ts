@@ -6,6 +6,7 @@ export {
   hasMergeConflictMarkers,
   FILE_NAMINGS,
   KOLID_PRE_TOOL_COMMAND,
+  SCOPE_FILE,
   KOLID_PRE_TOOL_MATCHER,
   KOLID_STOP_COMMAND,
   mergeClaudeSettings,

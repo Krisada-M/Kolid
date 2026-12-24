@@ -31,6 +31,10 @@ export interface KolidProofConfig {
   testGlobs?: string[] | undefined;
   /** Which tests `kolid verify` runs: all that reach an edited file (default), or only an edited function. */
   selection?: "file" | "symbol" | undefined;
+  /** Small mistakes `kolid verify` puts into a copy of the change to see if the tests notice (default 0). */
+  probes?: number | undefined;
+  /** When to stop trying more (default 120). */
+  probeSeconds?: number | undefined;
 }
 
 export interface KolidStyleConfig {
@@ -94,6 +98,8 @@ export interface KolidConfig {
   /** Warn when new code repeats a function the repository already has. */
   duplicates?: boolean;
   proof?: KolidProofConfig;
+  /** Changes that make checks easier to pass: skipped tests, silenced checks, fewer assertions (default "warn"). */
+  standards?: "off" | "warn" | "block";
   sarif?: {
     baselinePath?: string;
     failOnSeverity?: "error" | "warning";
@@ -108,7 +114,7 @@ export interface KolidConfig {
   };
 }
 
-const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "duplicates", "proof"]);
+const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "duplicates", "proof", "standards"]);
 const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled", "timeoutSeconds"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
 const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go", "python"]);
@@ -117,12 +123,15 @@ const SARIF_TOOL_KEYS = new Set(["name", "command", "enabled"]);
 const HOOK_KEYS = new Set(["preToolBudgetMs", "postToolBudgetMs", "stopMaxRetries"]);
 const STYLE_KEYS = new Set(["preset", "naming", "exports", "constraints", "architecture"]);
 const STYLE_NAMING_KEYS = new Set(["files", "overrides"]);
-const PROOF_KEYS = new Set(["command", "testGlobs", "selection"]);
+const PROOF_KEYS = new Set(["command", "testGlobs", "selection", "probes", "probeSeconds"]);
 const STYLE_EXPORT_KEYS = new Set(["forbidDefaultExport", "allowDefaultExportGlobs"]);
 const STYLE_CONSTRAINT_KEYS = new Set(["forbidAny", "preferNodeProtocol", "noConsoleLog", "maxFileLines", "allowAnyInTests", "maxFunctionLines", "maxNesting", "maxParams"]);
 const CONSTRAINT_RANGES = { maxFileLines: [20, 5000], maxFunctionLines: [5, 1000], maxNesting: [1, 20], maxParams: [1, 20] } as const;
 
 const MERGE_CONFLICT_LINE = /^(<{7}(?: |$)|={7}$|>{7}(?: |$))/m;
+
+/** The part of the repository the current task may change. Only a person widens or removes it. */
+export const SCOPE_FILE = ".kolid/scope.json";
 
 export const KOLID_PRE_TOOL_COMMAND = "kolid hook pre-tool";
 export const KOLID_STOP_COMMAND = "kolid hook stop";
@@ -336,6 +345,10 @@ export function validateKolidConfig(
     errors.push('"contracts" must be a boolean');
   }
 
+  if (raw.standards !== undefined && raw.standards !== "off" && raw.standards !== "warn" && raw.standards !== "block") {
+    errors.push('"standards" must be "off", "warn" or "block"');
+  }
+
   if (raw.proof !== undefined) {
     if (!isPlainObject(raw.proof)) {
       errors.push('"proof" must be an object');
@@ -347,6 +360,9 @@ export function validateKolidConfig(
       const globs = raw.proof.testGlobs;
       if (globs !== undefined && (!Array.isArray(globs) || !globs.every((g) => typeof g === "string"))) {
         errors.push('"proof.testGlobs" must be an array of strings');
+      }
+      for (const [key, max] of [["probes", 200], ["probeSeconds", 3600]] as const) {
+        if (raw.proof[key] !== undefined && !isIntInRange(raw.proof[key], 0, max)) errors.push(`"proof.${key}" must be an integer from 0 to ${max}`);
       }
       const selection = raw.proof.selection;
       if (selection !== undefined && selection !== "file" && selection !== "symbol") {
