@@ -9,6 +9,7 @@ import {
   selectNearestBaseSnapshot,
   UnifiedReadView,
   type ExtractFileFn,
+  type GitTreeBlob,
   type ResolveModuleFn,
   type StoreCoverageSummary,
 } from "@kolid/store";
@@ -19,6 +20,7 @@ import { LazyDomainRegistry, registerDomainPlugins, type LazyProviderRegistratio
 import { ENV_TEMPLATES, EXCLUDED_LOCKFILES, isEnvTemplate, isOpenApiYaml } from "@kolid/pack-json";
 import { readKolidConfig, type KolidConfig, type KolidPluginConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { startExtractWorkers } from "../extract-pool.js";
 import { createIndexProgressRenderer } from "./progress.js";
 
 function readTrustedDomainPlugins(cwd: string, allowPlugins?: boolean): readonly KolidPluginConfig[] {
@@ -161,7 +163,7 @@ export async function runIndexCommand(
   cwd: string,
   options: RunIndexOptions = {},
 ): Promise<{ exitCode: 0; stdout: string }> {
-  const { paths, openRegistry } = await resolveGraphContext(cwd, options);
+  const { paths, openRegistry, usesPlugins } = await resolveGraphContext(cwd, options);
   const registry = await openRegistry();
   const start = performance.now();
 
@@ -189,6 +191,9 @@ export async function runIndexCommand(
       },
       extractFile,
       resolveModule,
+      handles: (relativePath) => registry.handles(relativePath),
+      loadResolvers: (relativePaths) => registry.loadProviders(relativePaths),
+      ...(usesPlugins ? {} : { startWorkers: (count: number, blobs: readonly GitTreeBlob[]) => startExtractWorkers(paths.worktreeRoot, count, blobs) }),
       onProgress: (event) => progress.update(event),
     });
     // Uncommitted and untracked work lives in the delta overlay against the clean base.
