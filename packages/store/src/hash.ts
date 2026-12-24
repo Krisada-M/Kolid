@@ -16,24 +16,6 @@ export function hashPathKey(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex").slice(0, 16);
 }
 
-/**
- * Split camelCase, PascalCase, snake_case, and kebab-case identifiers
- * into lowercase searchable segments for name_segment_vocab.
- */
-export function splitIdentifierSegments(name: string): string[] {
-  const spaced = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/[^a-zA-Z0-9]+/g, " ");
-
-  const parts = spaced
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((s) => s.length >= 2);
-
-  return [...new Set(parts)];
-}
-
 export function extractNameTail(targetName: string): string {
   const trimmed = targetName.trim();
   const lastDot = Math.max(trimmed.lastIndexOf("."), trimmed.lastIndexOf("::"), trimmed.lastIndexOf("/"));

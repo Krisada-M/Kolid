@@ -235,10 +235,93 @@ export function receiverOf(src: string, method: Syn): string | undefined {
   return toRef(src, kid(kid(method, "receiver")?.kids[0] ?? method, "type"))?.name;
 }
 
+/** End of the string, rune or comment that starts at `i`, or `i` when none does. */
+function skipLiteral(src: string, i: number): number {
+  const c = src.charCodeAt(i);
+  if (c === 47 /* / */) {
+    const next = src.charCodeAt(i + 1);
+    const end = next === 47 ? src.indexOf("\n", i) : next === 42 ? src.indexOf("*/", i + 2) + 2 : i;
+    return end < i || (next === 42 && end === 1) ? src.length : end;
+  }
+  if (c === 96 /* ` */) {
+    const end = src.indexOf("`", i + 1);
+    return end < 0 ? src.length : end + 1;
+  }
+  if (c !== 34 && c !== 39) return i;
+  let j = i + 1;
+  while (j < src.length && src.charCodeAt(j) !== c && src.charCodeAt(j) !== 10) j += src.charCodeAt(j) === 92 ? 2 : 1;
+  return j + 1;
+}
+
+/**
+ * The file with function bodies left empty. Other files only need its declarations, and bodies are
+ * most of what a parser would read.
+ */
+export function declarationsOnly(src: string): string {
+  const parts: string[] = [];
+  let copied = 0;
+  let depth = 0;
+  let inSignature = false;
+  let lineStart = true;
+  let word = "";
+  for (let i = 0; i < src.length; ) {
+    const past = skipLiteral(src, i);
+    if (past > i) {
+      i = past;
+      lineStart = false;
+      word = "";
+      continue;
+    }
+    const c = src.charCodeAt(i);
+    if (c === 10) {
+      lineStart = true;
+      // A body opens on the line its signature ends; without one the function is written elsewhere.
+      if (depth === 0) inSignature = false;
+    } else if (depth === 0 && lineStart && src.startsWith("func", i) && /[\s(]/.test(src[i + 4] ?? "")) {
+      inSignature = true;
+      lineStart = false;
+      word = "";
+      i += 4;
+      continue;
+    } else if (c === 40 || c === 91 || c === 123) {
+      if (c === 123 && inSignature && depth === 0 && word !== "interface" && word !== "struct") {
+        let open = 1;
+        let j = i + 1;
+        while (j < src.length && open > 0) {
+          const next = skipLiteral(src, j);
+          if (next > j) {
+            j = next;
+            continue;
+          }
+          const d = src.charCodeAt(j++);
+          if (d === 123) open++;
+          else if (d === 125) open--;
+        }
+        parts.push(src.slice(copied, i + 1));
+        copied = j - 1;
+        i = j;
+        inSignature = false;
+        lineStart = false;
+        word = "";
+        continue;
+      }
+      depth++;
+    } else if (c === 41 || c === 93 || c === 125) depth--;
+    if ((c | 32) >= 97 && (c | 32) <= 122) word = lineStart || !/\w/.test(src[i - 1] ?? "") ? src[i] as string : word + (src[i] as string);
+    else if (c > 32) word = "";
+    if (c > 32) lineStart = false;
+    i++;
+  }
+  parts.push(src.slice(copied));
+  return parts.join("");
+}
+
 /** Go packages of one file view. A package is every file of a directory with the same package name. */
 export class Packages {
   private readonly parsed = new Map<string, GoFile | undefined>();
   private readonly texts = new Map<string, string>();
+  private readonly found = new Map<string, Map<string, Entity | undefined>>();
+  private readonly directories = new Map<string, string | undefined>();
   private readonly packages = new Map<string, GoPackage>();
   private readonly byDirectory = new Map<string, GoPackage | undefined>();
   private readonly modules = new Map<string, Array<{ path: string; directory: string }>>();
@@ -256,6 +339,7 @@ export class Packages {
   add(path: string, src: string): { root: Syn; file: GoFile } {
     const root = parseSource("go", path, src);
     const before = this.texts.get(path) === src ? this.parsed.get(path) : undefined;
+    if (before === undefined && this.found.size > 0) this.found.clear();
     const file = before ?? readGoFile(path, src, root);
     this.parsed.set(path, file);
     this.texts.set(path, src);
@@ -266,7 +350,12 @@ export class Packages {
     if (!this.parsed.has(path)) {
       const text = this.files.read(path);
       if (text === undefined) this.parsed.set(path, undefined);
-      else this.add(path, text.replaceAll("\r\n", "\n"));
+      else {
+        const src = text.replaceAll("\r\n", "\n");
+        const brief = declarationsOnly(src);
+        this.parsed.set(path, readGoFile(path, brief, parseSource("go", path, brief)));
+        this.texts.set(path, src);
+      }
     }
     return this.parsed.get(path);
   }
@@ -354,6 +443,12 @@ export class Packages {
 
   /** Repo directory of an import path. */
   directoryFor(from: string, importPath: string): string | undefined {
+    const key = `${directoryOf(from)}\0${importPath}`;
+    if (!this.directories.has(key)) this.directories.set(key, this.findDirectory(from, importPath));
+    return this.directories.get(key);
+  }
+
+  private findDirectory(from: string, importPath: string): string | undefined {
     for (const m of this.modulesFor(directoryOf(from))) {
       if (importPath !== m.path && !importPath.startsWith(`${m.path}/`)) continue;
       const rest = importPath.slice(m.path.length + 1);
@@ -364,6 +459,15 @@ export class Packages {
   }
 
   private lookup(path: string, name: string): Entity | undefined {
+    let names = this.found.get(path);
+    if (names === undefined) this.found.set(path, (names = new Map()));
+    if (names.has(name)) return names.get(name);
+    const entity = this.search(path, name);
+    names.set(name, entity);
+    return entity;
+  }
+
+  private search(path: string, name: string): Entity | undefined {
     const file = this.file(path);
     if (file === undefined) return undefined;
     for (const i of file.imports) {

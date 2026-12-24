@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import type { Stats } from "node:fs";
+import { readFileSync, type Stats } from "node:fs";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DomainExtractContext, ExtractedFileResult, RepoFiles } from "@kolid/kernel/graph-types";
-import { GRAPH_VERSION } from "./schema.js";
+import { FINISH_BULK_SQL, GRAPH_VERSION } from "./schema.js";
 import { commitFiles, listGitTreeBlobs, readGitBlobs } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
@@ -11,14 +11,17 @@ import {
   openWritableDb,
   readStoreMeta,
   runImmediateTransaction,
+  startBulkLoad,
   type SqliteDatabase,
 } from "./sqlite-compat.js";
 import {
+  deleteBorrowedEdges,
   deleteFileArtifacts,
   queryExports,
   retryUnresolvedRefs,
   upsertExtractedFile,
   type ResolveModuleFn,
+  type UriIds,
 } from "./writer.js";
 
 export type ExtractFileFn = (
@@ -126,6 +129,14 @@ function upsertGraphMeta(db: SqliteDatabase, key: string, value: string): void {
 /** A hub file can have thousands of importers; past this many, `kolid index` is the better tool. */
 const MAX_DEPENDENTS = 500;
 
+function defaultExport(root: string, path: string): boolean {
+  try {
+    return /\bexport\s+default\b|\bmodule\.exports\s*=/.test(readFileSync(resolve(root, path), "utf8"));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * An unchanged file can link differently once a file it imports gains, loses or moves a symbol.
  * Such files are parsed again into the overlay. They are listed in `graph_meta`, not `delta_files`,
@@ -137,17 +148,33 @@ async function refreshDependents(
   baseDb: SqliteDatabase,
   deltaDb: SqliteDatabase,
 ): Promise<void> {
-  const symbols = (db: SqliteDatabase, path: string): string =>
-    db
-      .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ? ORDER BY uri")
-      .all(path)
-      .map((r) => String(r["uri"]))
-      .join("\n");
+  const symbols = (db: SqliteDatabase, path: string): Set<string> =>
+    new Set(
+      db
+        .prepare("SELECT DISTINCT n.symbol_uri AS uri FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.relative_path = ?")
+        .all(path)
+        .map((r) => String(r["uri"])),
+    );
   const edited = deltaDb.prepare("SELECT relative_path FROM delta_files").all().map((r) => String(r["relative_path"]));
-  const reshaped = edited.filter((path) => symbols(baseDb, path) !== symbols(deltaDb, path));
+  /** Names that came or went. */
+  const names = new Set<string>();
+  /** Files whose importers can change without naming any of them. */
+  const unnamed = new Set<string>();
+  const reshaped = edited.filter((path) => {
+    const before = symbols(baseDb, path);
+    const after = symbols(deltaDb, path);
+    const changed = [...[...before].filter((uri) => !after.has(uri)), ...[...after].filter((uri) => !before.has(uri))];
+    if (changed.length === 0) return false;
+    // Imports of a file that is gone lead nowhere, and a default export goes by any name the importer likes.
+    if (after.size === 0 || defaultExport(root, path)) unnamed.add(path);
+    for (const uri of changed) names.add(uri.slice(Math.max(uri.lastIndexOf("."), uri.lastIndexOf("#")) + 1));
+    return true;
+  });
 
   const editedSet = new Set(edited);
   const dependents = new Set<string>();
+  /** Read again whatever they mention. */
+  const always = new Set<string>();
   const importersOf = [baseDb, deltaDb].map((db) =>
     db.prepare(
       `SELECT DISTINCT f.relative_path AS path, e.kind AS kind FROM edges e JOIN files f ON f.id = e.file_id
@@ -158,13 +185,16 @@ async function refreshDependents(
   const groupsOf = [baseDb, deltaDb].map((db) => db.prepare("SELECT DISTINCT target_uri AS uri FROM edges WHERE source_uri = ? AND kind = 'member_of'"));
   const seen = new Set(reshaped);
   const queue = [...reshaped];
-  while (queue.length > 0 && dependents.size < MAX_DEPENDENTS) {
-    const target = `file://${queue.pop() as string}`;
+  while (queue.length > 0) {
+    const from = queue.pop() as string;
+    const target = `file://${from}`;
     const targets = [target, ...groupsOf.flatMap((q) => q.all(target)).map((r) => String(r["uri"]))];
-    for (const row of importersOf.flatMap((q) => targets.flatMap((uri) => q.all(uri)))) {
+    for (const row of importersOf.flatMap((q) => targets.flatMap((uri) => q.all(uri).map((r): Record<string, unknown> => ({ ...r, direct: uri === target }))))) {
       const path = String(row["path"]);
       if (!editedSet.has(path)) dependents.add(path);
       // A barrel passes the change on to whoever imports the barrel.
+      if (row["kind"] === "reexports" || (row["direct"] === true && unnamed.has(from))) always.add(path);
+      if (row["kind"] === "reexports" && unnamed.has(from)) unnamed.add(path);
       if (row["kind"] === "reexports" && !seen.has(path)) {
         seen.add(path);
         queue.push(path);
@@ -173,14 +203,18 @@ async function refreshDependents(
   }
 
   const parsed: Array<{ extracted: ExtractedFileResult; hash: string; size: number }> = [];
-  for (const path of [...dependents].slice(0, MAX_DEPENDENTS)) {
+  for (const path of dependents) {
+    if (parsed.length >= MAX_DEPENDENTS) break;
     let buf: Buffer;
     try {
       buf = await readFile(resolve(root, path));
     } catch {
       continue;
     }
-    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText: buf.toString("utf8"), sizeBytes: buf.length });
+    const sourceText = buf.toString("utf8");
+    // Links are found by name, so a file that has none of the names keeps the ones it has.
+    if (!always.has(path) && ![...names].some((name) => sourceText.includes(name))) continue;
+    const extracted = await opts.extractFile({ repoRoot: root, relativePath: path, sourceText, sizeBytes: buf.length });
     if (extracted !== undefined) parsed.push({ extracted, hash: hashContent(buf), size: buf.length });
   }
 
@@ -438,9 +472,7 @@ export async function reconcileWorktree(
     runImmediateTransaction(deltaDb, () => {
       // Drop them before re-parsing: a stale one would also shadow the caller's own identical edge.
       if (changed) {
-        deltaDb.exec(
-          "DELETE FROM edges WHERE source_file_path <> (SELECT relative_path FROM files WHERE files.id = edges.file_id)",
-        );
+        deleteBorrowedEdges(deltaDb);
       }
 
       for (const { path, inBase } of toRebase) {
@@ -735,22 +767,19 @@ export async function buildBaseStore(options: {
     let retriedRefs = 0;
 
     runImmediateTransaction(db, () => {
-      // A rebuild replaces the snapshot: drop rows for paths no longer part of it.
-      const keep = new Set(extractedList.map((entry) => entry.extracted.relativePath));
-      for (const row of db.prepare("SELECT relative_path FROM files").all()) {
-        const relPath = String(row["relative_path"]);
-        if (!keep.has(relPath)) deleteFileArtifacts(db, relPath);
-      }
-
+      // A rebuild replaces the snapshot as a whole.
+      startBulkLoad(db);
+      const ids: UriIds = new Map();
       for (const entry of extractedList) {
         if (entry.extracted.parseStatus === "failed") failedFiles++;
-        upsertExtractedFile(db, entry.extracted, {
-          contentHash: entry.contentHash,
-          mtimeMs: entry.mtimeMs,
-          sizeBytes: entry.sizeBytes,
-          nowMs,
-        });
+        upsertExtractedFile(
+          db,
+          entry.extracted,
+          { contentHash: entry.contentHash, mtimeMs: entry.mtimeMs, sizeBytes: entry.sizeBytes, nowMs },
+          ids,
+        );
       }
+      db.exec(FINISH_BULK_SQL);
       retriedRefs = retryUnresolvedRefs(
         db,
         queryExports(db),

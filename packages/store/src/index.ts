@@ -3,7 +3,6 @@ export {
   hashContent,
   hashPathKey,
   isBinaryBuffer,
-  splitIdentifierSegments,
   toCanonicalPosixPath,
 } from "./hash.js";
 

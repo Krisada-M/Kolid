@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as nodeSqlite from "node:sqlite";
 import { hashPathKey } from "./hash.js";
-import { DELTA_CONTROL_SCHEMA_SQL, SHARED_SCHEMA_SQL } from "./schema.js";
+import { DELTA_CONTROL_SCHEMA_SQL, SHARED_SCHEMA_SQL, TABLES_SQL } from "./schema.js";
 
 export interface SqliteStatement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
@@ -89,11 +89,35 @@ export function openWritableDb(dbPath: string, includeDeltaTables: boolean): Sql
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA journal_mode = WAL;");
+  // Kolid 0.3.1 and older kept edges in a table of that name. Nothing in such a store is usable.
+  const old = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get();
+  if (old !== undefined) runImmediateTransaction(db, () => dropEverything(db));
   db.exec(SHARED_SCHEMA_SQL);
   if (includeDeltaTables) {
     db.exec(DELTA_CONTROL_SCHEMA_SQL);
   }
   return db;
+}
+
+function dropEverything(db: SqliteDatabase): void {
+  const drop = (type: "TRIGGER" | "VIEW" | "TABLE", where: string): void => {
+    for (const row of db.prepare(`SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' AND ${where}`).all(type.toLowerCase())) {
+      db.exec(`DROP ${type} IF EXISTS "${String(row["name"])}";`);
+    }
+  };
+  drop("TRIGGER", "1");
+  drop("VIEW", "1");
+  // A full-text table takes its shadow tables with it.
+  drop("TABLE", "rootpage = 0");
+  // Children first, or their foreign keys are checked against a missing parent.
+  drop("TABLE", "name <> 'files'");
+  drop("TABLE", "1");
+}
+
+/** Inside a transaction: an empty store without indexes, for a bulk load that ends with `FINISH_BULK_SQL`. */
+export function startBulkLoad(db: SqliteDatabase): void {
+  dropEverything(db);
+  db.exec(TABLES_SQL);
 }
 
 /**
