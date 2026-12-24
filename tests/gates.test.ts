@@ -21,7 +21,9 @@ function repo(t: TestContext, files: Record<string, string>) {
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("commit", "-qm", "base");
-  const env = { ...process.env, CLAUDE_PROJECT_DIR: "", XDG_CACHE_HOME: cache, NODE_NO_WARNINGS: "1" };
+  // Under this variable a nested test runner reports success without running anything.
+  const { NODE_TEST_CONTEXT: _, ...inherited } = process.env;
+  const env = { ...inherited, CLAUDE_PROJECT_DIR: "", XDG_CACHE_HOME: cache, NODE_NO_WARNINGS: "1" };
   const run = (args: string[], more: Record<string, string> = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: { ...env, ...more }, encoding: "utf8", input: "" });
   const kolid = (...args: string[]) => run(args);
   const stop = (session = "s", active = false) =>
@@ -473,5 +475,117 @@ describe("Risk of symbols without linked callers", () => {
     assert.match(out, /src\/a\.ts#edited: risk=LOW, upstream=1/);
     assert.match(out, /src\/new\.ts#fresh: risk=LOW, upstream=0 \(Nothing else/);
     assert.doesNotMatch(out, /#lonely|UNKNOWN/);
+  });
+});
+
+describe("Task scope", () => {
+  const files = {
+    "kolid.json": config({}),
+    "src/ui/button.ts": "export const b = 1;\n",
+    "src/pay/charge.ts": "export const c = 1;\n",
+    "src/pay/old.ts": "export const o = 1;\n",
+    "test/pay.test.ts": "export const t = 1;\n",
+  };
+
+  it("blocks a change outside what was agreed, and only that", (t) => {
+    const r = repo(t, files);
+    r.git("checkout", "-qb", "work");
+    r.write("src/pay/old.ts", "export const o = 2;\n");
+    assert.equal(r.kolid("scope", "set", "src/ui").status, 0);
+    assert.equal(r.git("status", "--porcelain").toString().includes("scope.json"), false);
+    r.write("src/ui/button.ts", "export const b = 2;\n");
+    r.write("test/pay.test.ts", "export const t = 2;\n");
+    assert.equal(r.stop().status, 0, "in scope, a test, and a change from before");
+
+    r.write("src/pay/charge.ts", "export const c = 2;\n");
+    const stop = r.stop();
+    assert.equal(stop.status, 2);
+    assert.match(stop.stderr, /src\/pay\/charge\.ts:1 .*outside what was agreed for this task \(src\/ui\)/);
+    assert.doesNotMatch(stop.stderr, /old\.ts|button\.ts|pay\.test/);
+    r.git("add", "-A");
+    r.git("commit", "-qm", "hide it");
+    assert.equal(r.kolid("scope").status, 1, "a commit does not hide it");
+
+    assert.equal(r.kolid("scope", "set", "src").status, 1, "a second set would widen it");
+    assert.equal(r.kolid("scope", "add", "src/pay/charge.ts").status, 0);
+    assert.equal(r.kolid("check").status, 0);
+    assert.equal(r.kolid("scope", "clear").status, 0);
+    assert.match(r.kolid("scope").stdout, /none set/);
+  });
+
+  it("ignores what a merge from the base branch brings, and other branches", (t) => {
+    const r = repo(t, files);
+    r.git("checkout", "-qb", "other");
+    r.git("checkout", "-q", "main");
+    r.git("checkout", "-qb", "work");
+    r.write("src/ui/button.ts", "export const b = 2;\n");
+    r.git("commit", "-qam", "work");
+    r.kolid("scope", "set", "src/ui");
+    r.git("checkout", "-q", "main");
+    r.write("src/pay/charge.ts", "export const c = 3;\n");
+    r.git("commit", "-qam", "theirs");
+    r.git("checkout", "-q", "work");
+    r.git("merge", "-q", "--no-edit", "main");
+    assert.equal(r.kolid("scope").status, 0, r.kolid("scope").stdout);
+    r.git("checkout", "-q", "other");
+    r.write("src/pay/charge.ts", "export const c = 9;\n");
+    assert.match(r.kolid("scope").stdout, /another branch/);
+  });
+});
+
+describe("Standards in the gate", () => {
+  const files = { "src/a.ts": "export const a = 1;\n", "test/a.test.ts": 'it("a", () => {\n  expect(1).toBe(1);\n});\n' };
+  const skip = (r: ReturnType<typeof repo>) => r.write("test/a.test.ts", 'it.skip("a", () => {\n  expect(1).toBe(1);\n});\n');
+
+  it("warns by default, blocks on request, and can be off", (t) => {
+    const warn = repo(t, { ...files, "kolid.json": config({}) });
+    skip(warn);
+    assert.match(warn.kolid("check").stdout, /look at test\/a\.test\.ts:1: a test is switched off/);
+    assert.equal(warn.stop().status, 0);
+    const block = repo(t, { ...files, "kolid.json": config({ standards: "block" }) });
+    skip(block);
+    assert.match(block.stop().stderr, /BLOCKED[\s\S]*a test is switched off/);
+    const off = repo(t, { ...files, "kolid.json": config({ standards: "off" }) });
+    skip(off);
+    assert.doesNotMatch(off.kolid("check").stdout, /switched off/);
+  });
+});
+
+describe("Probing the tests", () => {
+  const files = {
+    ".gitignore": "node_modules\n",
+    "kolid.json": config({ proof: { command: "node --test {files}" } }),
+    "package.json": '{ "type": "module" }\n',
+    "src/fee.js": "export const fee = (n) => 0;\n",
+    "test/fee.test.js": 'import { test } from "node:test";\nimport { fee } from "../src/fee.js";\ntest("fee", () => { fee(5); });\n',
+  };
+  const work = "export function fee(n) {\n  if (n > 10) return 2;\n  return 1;\n}\n";
+
+  it("tells a test that checks from one that only runs the code, and leaves the files alone", (t) => {
+    const r = repo(t, files);
+    r.write("src/fee.js", work);
+    const hollow = r.kolid("verify", "--probe");
+    assert.equal(hollow.status, 0, hollow.stderr);
+    assert.match(hollow.stdout, /2 tried, 0 noticed, 2 not/);
+    assert.match(hollow.stdout, /src\/fee\.js:2 ">" changed to "<=", and every test still passed/);
+    assert.equal(r.read("src/fee.js"), work);
+    assert.match(r.stop().stderr, /do not notice 2 mistake/);
+
+    r.write("test/fee.test.js", 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { fee } from "../src/fee.js";\ntest("fee", () => { assert.equal(fee(5), 1); assert.equal(fee(11), 2); });\n');
+    assert.match(r.kolid("verify", "--probe").stdout, /2 tried, 2 noticed, 0 not/);
+    assert.equal(r.stop().status, 0);
+  });
+
+  it("says so when the tests run something else than the source", (t) => {
+    const r = repo(t, { ...files, "built/fee.js": "export const fee = () => 1;\n", "test/fee.test.js": 'import { test } from "node:test";\nimport { fee } from "../built/fee.js";\n// Covers src/fee.js\ntest("fee", () => { fee(5); });\nexport const load = () => import("../src/fee.js");\n' });
+    r.write("src/fee.js", work);
+    assert.match(r.kolid("verify", "--probe").stdout, /src\/fee\.js: not tried, (?:its tests pass even when it cannot be parsed|no test reaches it)/);
+  });
+
+  it("stops a loop that a mistake made endless", (t) => {
+    const r = repo(t, files);
+    r.write("src/fee.js", "export function fee(n) {\n  let i = 0;\n  while (i < n) i++;\n  return i;\n}\n");
+    r.write("test/fee.test.js", files["test/fee.test.js"].replace("fee(5);", "if (fee(5) !== 5 || fee(0) !== 0) throw 1;"));
+    assert.match(r.kolid("verify", "--probe=3").stdout, /3 tried, 3 noticed, 0 not/);
   });
 });

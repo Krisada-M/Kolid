@@ -7,6 +7,8 @@ import { readKolidConfig, writeFileAtomic, type KolidProofConfig } from "@kolid/
 import { changedLines } from "@kolid/store";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
+export const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/*.rs"];
+
 export interface Evidence {
   /** Fingerprint of every change since the base, except prose. */
   stamp: string;
@@ -14,16 +16,28 @@ export interface Evidence {
   exitCode: number;
   files: string[];
   at: string;
+  /** Mistakes put into the change that no test noticed. */
+  unnoticed?: string[] | undefined;
 }
 
 function git(root: string, args: string[]): Buffer {
   return execFileSync("git", args, { cwd: root, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024 * 1024 * 1024 });
 }
 
+function isRepository(root: string): boolean {
+  try {
+    git(root, ["rev-parse", "--git-dir"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const NOT_CODE = [":(exclude,glob)**/*.md", ":(exclude,top).kolid"];
 
 /** Changed paths since the merge base, with prose left out: editing a README does not undo a test run. */
 function changedPaths(paths: ResolvedWorktreeStorePaths): { tracked: string[]; untracked: string[] } {
+  if (!isRepository(paths.worktreeRoot)) throw new Error(`${paths.worktreeRoot} is not a Git repository, so there is no change to look at`);
   const list = (args: string[]): string[] => git(paths.worktreeRoot, args).toString("utf8").split("\0").filter((p) => p !== "");
   return {
     tracked: paths.indexBaseSha === "WORKTREE" ? [] : list(["diff", "--name-only", "--no-renames", "-z", paths.indexBaseSha, "--", ".", ...NOT_CODE]),
@@ -104,5 +118,7 @@ export async function checkProof(cwd: string): Promise<ProofVerdict | undefined>
     return { missing: `"proof.command" differs from the base branch ("${agreed}"); a person has to approve that change`, waive };
   }
   if (evidence.exitCode !== 0) return { missing: `the affected tests failed (exit ${evidence.exitCode})`, waive };
-  return evidence.files.length === 0 ? { note: "no test reaches the changed files", waive } : { waive };
+  if (evidence.files.length === 0) return { note: "no test reaches the changed files", waive };
+  const { unnoticed = [] } = evidence;
+  return unnoticed.length === 0 ? { waive } : { note: `the tests pass but do not notice ${unnoticed.length} mistake(s) put into this change, such as ${unnoticed[0]}`, waive };
 }

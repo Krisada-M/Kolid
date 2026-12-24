@@ -7,9 +7,11 @@ import { FINISH_BULK_SQL, GRAPH_VERSION } from "./schema.js";
 import { commitFiles, listGitTreeBlobs, readGitBlobs, type GitTreeBlob } from "./git-files.js";
 import { hashContent, isBinaryBuffer, toCanonicalPosixPath } from "./hash.js";
 import {
+  isDamagedStore,
   openReadOnlyDb,
   openWritableDb,
   readStoreMeta,
+  removeStore,
   runImmediateTransaction,
   startBulkLoad,
   type SqliteDatabase,
@@ -244,17 +246,33 @@ async function refreshDependents(
  * 3. Fresh in Delta ((mtime, size) or content_hash match) -> Skip
  * 4. Dirty / Changed -> Parse outside transaction, commit with BEGIN IMMEDIATE
  */
-export async function reconcileWorktree(
-  opts: ReconcileOptions,
-): Promise<ReconcileReport> {
+export async function reconcileWorktree(opts: ReconcileOptions): Promise<ReconcileReport> {
+  try {
+    return await reconcileOnce(opts);
+  } catch (error) {
+    if (!isDamagedStore(error)) throw error;
+    // The overlay is rebuilt from the worktree. If the base is the damaged one, this fails again.
+    removeStore(opts.deltaDbPath);
+    return reconcileOnce(opts);
+  }
+}
+
+async function reconcileOnce(opts: ReconcileOptions): Promise<ReconcileReport> {
   const startMs = performance.now();
   const root = await realpath(resolve(opts.worktreeRoot));
   const maxFileBytes = opts.maxFileBytes ?? 2 * 1024 * 1024;
 
   const headSha = tryGitExec(root, ["rev-parse", "HEAD"])?.trim() ?? "WORKTREE";
 
-  const deltaDb = openWritableDb(opts.deltaDbPath, true);
+  // Opened first: when the base cannot be read, nothing else is left open.
   const baseDb = openReadOnlyDb(opts.baseDbPath);
+  let deltaDb: SqliteDatabase;
+  try {
+    deltaDb = openWritableDb(opts.deltaDbPath, true);
+  } catch (error) {
+    baseDb.close();
+    throw error;
+  }
 
   try {
     const meta = readGraphMeta(deltaDb);
@@ -788,59 +806,68 @@ export async function buildBaseStore(options: {
     edgesCount: totalEdges,
   });
 
-  const db = openWritableDb(options.baseDbPath, false);
-  try {
-    const nowMs = Date.now();
-    let failedFiles = 0;
-    let retriedRefs = 0;
+  const write = (): { indexedFiles: number; failedFiles: number; retriedRefs: number } => {
+    const db = openWritableDb(options.baseDbPath, false);
+    try {
+      const nowMs = Date.now();
+      let failedFiles = 0;
+      let retriedRefs = 0;
 
-    runImmediateTransaction(db, () => {
-      // A rebuild replaces the snapshot as a whole.
-      startBulkLoad(db);
-      const ids: UriIds = new Map();
-      for (const entry of extractedList) {
-        if (entry.extracted.parseStatus === "failed") failedFiles++;
-        upsertExtractedFile(
+      runImmediateTransaction(db, () => {
+        // A rebuild replaces the snapshot as a whole.
+        startBulkLoad(db);
+        const ids: UriIds = new Map();
+        for (const entry of extractedList) {
+          if (entry.extracted.parseStatus === "failed") failedFiles++;
+          upsertExtractedFile(
+            db,
+            entry.extracted,
+            { contentHash: entry.contentHash, mtimeMs: entry.mtimeMs, sizeBytes: entry.sizeBytes, nowMs },
+            ids,
+          );
+        }
+        db.exec(FINISH_BULK_SQL);
+        retriedRefs = retryUnresolvedRefs(
           db,
-          entry.extracted,
-          { contentHash: entry.contentHash, mtimeMs: entry.mtimeMs, sizeBytes: entry.sizeBytes, nowMs },
-          ids,
+          queryExports(db),
+          root,
+          options.resolveModule && ((ctx) => options.resolveModule!({ ...ctx, files })),
         );
-      }
-      db.exec(FINISH_BULK_SQL);
-      retriedRefs = retryUnresolvedRefs(
-        db,
-        queryExports(db),
-        root,
-        options.resolveModule && ((ctx) => options.resolveModule!({ ...ctx, files })),
-      );
 
-      const upsertMeta = db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)");
-      if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);
-      upsertMeta.run("base_source", fromGit ? "git" : "worktree");
-      upsertMeta.run("build_id", String(nowMs));
-      upsertMeta.run("graph_version", GRAPH_VERSION);
-      for (const [key, value] of Object.entries(options.meta ?? {})) {
-        upsertMeta.run(key, value);
-      }
-    });
+        const upsertMeta = db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)");
+        if (options.baseSha !== undefined) upsertMeta.run("base_sha", options.baseSha);
+        upsertMeta.run("base_source", fromGit ? "git" : "worktree");
+        upsertMeta.run("build_id", String(nowMs));
+        upsertMeta.run("graph_version", GRAPH_VERSION);
+        for (const [key, value] of Object.entries(options.meta ?? {})) {
+          upsertMeta.run(key, value);
+        }
+      });
 
-    emitProgress?.({
-      phase: "done",
-      completed: extractedList.length,
-      total: extractedList.length,
-      indexedFiles: extractedList.length,
-      failedFiles,
-      nodesCount: totalNodes,
-      edgesCount: totalEdges,
-    });
+      emitProgress?.({
+        phase: "done",
+        completed: extractedList.length,
+        total: extractedList.length,
+        indexedFiles: extractedList.length,
+        failedFiles,
+        nodesCount: totalNodes,
+        edgesCount: totalEdges,
+      });
 
-    return {
-      indexedFiles: extractedList.length,
-      failedFiles,
-      retriedRefs,
-    };
-  } finally {
-    db.close();
+      return {
+        indexedFiles: extractedList.length,
+        failedFiles,
+        retriedRefs,
+      };
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    return write();
+  } catch (error) {
+    if (!isDamagedStore(error)) throw error;
+    removeStore(options.baseDbPath);
+    return write();
   }
 }

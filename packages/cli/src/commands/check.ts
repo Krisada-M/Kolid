@@ -42,6 +42,8 @@ export interface RunCheckOutcome {
   blockingCount: number;
   unchangedCount: number;
   shrunkCount: number;
+  /** Not blocking, but a person should see it. */
+  notes: string[];
 }
 
 function needsGraph(config: KolidConfig): boolean {
@@ -66,6 +68,9 @@ function createSourceResolver(cwd: string): (relativeUri: string) => string | un
   };
 }
 
+/** A linter that hangs must not hold the agent forever. */
+const TOOL_TIMEOUT_MS = 600_000;
+
 function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
   let rawOutput: string;
   try {
@@ -73,7 +78,8 @@ function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: TOOL_TIMEOUT_MS,
     });
   } catch (err) {
     // Linters commonly exit 1 while still printing valid SARIF to stdout
@@ -135,6 +141,8 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
     currentLogs.push(...await options.graphFindings(repoConfig));
   }
 
+  if (options.inputSarifPaths === undefined) currentLogs.push(...await auditChange(options.cwd, repoConfig));
+
   // Only tools that produced a run here (even an empty one) may shrink their baseline entries.
   const evaluated = new Set<string>();
   for (const log of currentLogs) {
@@ -144,6 +152,19 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
   return runCheckLogs(options, currentLogs, (name) =>
     evaluated.has(name) || checkerPrefixes?.some((prefix) => name.startsWith(prefix)) === true,
   );
+}
+
+/** Findings about the change itself: how it treats the checks, and whether it stays in its scope. */
+async function auditChange(cwd: string, config: KolidConfig | undefined): Promise<SarifLog[]> {
+  const [{ resolveWorktreeStorePaths }, { auditStandards }, { auditScope }] = await Promise.all([import("./graph-paths.js"), import("./standards.js"), import("./scope.js")]);
+  const paths = await resolveWorktreeStorePaths(cwd);
+  // Without a commit to compare with there is no change to judge.
+  if (paths.indexBaseSha === "WORKTREE") return [];
+  const scope = auditScope(paths, config);
+  return [
+    ...(scope === undefined ? [] : [scope]),
+    ...(config === undefined || config.standards === "off" ? [] : [auditStandards(paths, config)]),
+  ];
 }
 
 function toolName(run: SarifLog["runs"][number]): string {
@@ -186,10 +207,19 @@ export async function runCheckLogs(
     `[kolid check] new=${summary.newFindings.length} blocking=${summary.blockingFindings.length} unchanged=${summary.unchangedFindings.length} shrunk=${summary.absentFindings.length}`,
   ];
 
+  const placeOf = (f: (typeof summary.newFindings)[number]): string => {
+    const line = f.result.locations?.[0]?.physicalLocation?.region?.startLine;
+    return line === undefined ? f.uri : `${f.uri}:${line}`;
+  };
+  // Other warnings are a matter of style; these change what a green check means.
+  const notes = summary.newFindings
+    .filter((f) => f.toolName === "kolid-standards" && !summary.blockingFindings.includes(f))
+    .map((f) => `${placeOf(f)}: ${f.result.message.text ?? ""}`);
+  stdoutLines.push(...notes.map((n) => `  look at ${n}`));
+
   const stderrLines: string[] = [];
   for (const f of summary.blockingFindings) {
-    const line = f.result.locations?.[0]?.physicalLocation?.region?.startLine;
-    const at = line === undefined ? f.uri : `${f.uri}:${line}`;
+    const at = placeOf(f);
     stderrLines.push(
       `NEW [${f.level}] ${f.toolName}/${f.ruleId} at ${at} (${f.fingerprint.slice(0, 10)}): ${f.result.message.text ?? ""}`,
     );
@@ -202,5 +232,6 @@ export async function runCheckLogs(
     blockingCount: summary.blockingFindings.length,
     unchangedCount: summary.unchangedFindings.length,
     shrunkCount: summary.absentFindings.length,
+    notes,
   };
 }

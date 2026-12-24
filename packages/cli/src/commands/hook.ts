@@ -63,16 +63,26 @@ async function stopRoot(cwd: string): Promise<string> {
   return root;
 }
 
+const GRAPH_TIMEOUT_MS = 300_000;
+
 /** A separate process, so the hook itself never loads a parser. */
 async function graphFindingsFromSubprocess(root: string): Promise<SarifLog[]> {
   const { execFileSync } = await import("node:child_process");
-  const out = execFileSync(process.execPath, [process.argv[1] ?? "", "graph-findings"], {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  return JSON.parse(out) as SarifLog[];
+  try {
+    const out = execFileSync(process.execPath, [process.argv[1] ?? "", "graph-findings"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 256 * 1024 * 1024,
+      timeout: GRAPH_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+    return JSON.parse(out) as SarifLog[];
+  } catch (error) {
+    const { signal, stderr } = error as { signal?: string | null; stderr?: string };
+    const why = signal === "SIGKILL" ? `no answer in ${GRAPH_TIMEOUT_MS / 60_000} minutes` : stderr?.trim().split("\n").at(-1) || String(error);
+    throw new Error(`the graph checks could not run (${why}). Run "kolid check" to see it again`);
+  }
 }
 
 export async function runHookCommand(args: readonly string[], cwd: string = process.cwd()): Promise<number> {
@@ -197,7 +207,7 @@ export async function runHookCommand(args: readonly string[], cwd: string = proc
           return {
             passed: outcome.exitCode === 0 && proof?.missing === undefined,
             unproven: proof?.missing,
-            note: proof?.note,
+            note: [proof?.note, ...(outcome.notes.length > 0 ? [`a person should look at ${outcome.notes.slice(0, 5).join("; ")}${outcome.notes.length > 5 ? `; and ${outcome.notes.length - 5} more` : ""}`] : [])].filter((n) => n !== undefined).join(". ") || undefined,
             blockingCount: outcome.blockingCount,
             shrunkCount: outcome.shrunkCount,
             details: outcome.stderr.trim().length > 0 ? outcome.stderr.trim().split("\n") : [],

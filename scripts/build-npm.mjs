@@ -6,7 +6,7 @@ import { build } from "esbuild";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_DIR = path.join(REPO_ROOT, "dist", "npm");
-const ENTRY_POINTS = ["bin.ts", "extract-worker.ts"].map((file) => path.join(REPO_ROOT, "packages", "cli", "src", file));
+const ENTRY_POINTS = ["bin.ts", "extract-worker.ts", "plugin-host.ts"].map((file) => path.join(REPO_ROOT, "packages", "cli", "src", file));
 
 const WORKSPACE_ALIASES = new Map([
   ["@kolid/kernel", "packages/kernel/src/index.ts"],

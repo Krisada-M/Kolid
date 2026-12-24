@@ -64,6 +64,9 @@ kolid index
 kolid setup claude --project   # หรือ codex, cursor: ติดตั้ง MCP, skills และ Stop hook
 kolid affected                 # เทสต์ที่ได้รับผลกระทบจากงานปัจจุบัน
 kolid verify                   # รันทุกเทสต์ที่ไปถึงไฟล์ที่แก้ แล้วบันทึกผลคู่กับโค้ดชุดนี้
+kolid verify --probe           # ลองใส่ข้อผิดพลาดเล็ก ๆ ในสำเนาของงาน แล้วบอกว่าจุดไหนไม่มีเทสต์รู้
+kolid scope set src/ui         # งานนี้แก้ได้เฉพาะ src/ui กับเทสต์; คนเท่านั้นที่ขยายหรือยกเลิกได้
+kolid doctor                   # ตรวจว่า agent จะใช้ Kolid ได้จริง และบอกวิธีแก้
 kolid style learn              # เสนอกฎจากธรรมเนียมของ repo; รับด้วย --accept <id>
 ```
 
@@ -71,9 +74,12 @@ Stop hook จะบล็อกเมื่อ:
 - `"contracts": true` และมีโค้ดหรือ schema ของ ORM (Prisma, Drizzle, Diesel, SQLAlchemy) ใช้ตารางหรือคอลัมน์ที่ migration ลบหรือเปลี่ยนชื่อไปแล้ว
 - `"contracts": true` และมีโค้ดที่พังเมื่อขาด env var ซึ่งถูกลบออกจาก `.env.example`
 - ตั้ง `"proof": { "command": "pnpm vitest run {files}" }` ไว้ แต่เทสต์ที่เกี่ยวยังไม่ผ่านกับโค้ดชุดนี้
+- มีไฟล์ที่แก้นอกขอบเขตที่ตั้งด้วย `kolid scope set`
 - โค้ดใหม่ผิดกฎที่รับไว้ เช่น import ย้อนทิศ
 
 `kolid diff` เตือนเพิ่มโดยไม่บล็อก: endpoint ที่หายจาก OpenAPI, key ที่หายจาก `config/*.json` และฟังก์ชันใหม่ที่ซ้ำกับของเดิม (`DUPLICATE`)
+
+`kolid check` เตือนเมื่อมีการลดมาตรฐาน เช่น ข้ามหรือลบเทสต์ ลด assertion ใส่ `@ts-ignore` โดยไม่บอกเหตุผล หรือ `catch` ว่าง ตั้ง `"standards": "block"` เพื่อให้บล็อก หรือ `"off"` เพื่อปิด
 
 `kolid affected` เลือกเทสต์จากฟังก์ชันที่แก้ ใช้รันเร็ว ๆ ระหว่างแก้งาน ส่วน `kolid verify` รันทุกเทสต์ที่ไปถึงไฟล์ที่แก้ เพื่อลดโอกาสหลุด ถ้าต้องการให้ด่านใช้ชุดเล็กด้วย ให้ตั้ง `"selection": "symbol"` ใน `proof` ภาษาที่ติดตามการเรียกได้คือ TypeScript, JavaScript, Python, Go และ Rust
 

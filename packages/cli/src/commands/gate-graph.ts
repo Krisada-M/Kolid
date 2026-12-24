@@ -3,47 +3,23 @@ import { join } from "node:path";
 import { fileImports, findBrokenContracts, findDuplicateHelpers } from "@kolid/analyze";
 import type { ForbiddenImport, KolidConfig } from "@kolid/harness";
 import type { SarifLog, SarifResult } from "@kolid/sarif";
-import { reconcileWorktree, UnifiedReadView } from "@kolid/store";
+import { UnifiedReadView } from "@kolid/store";
+import { withFreshGraph } from "./fresh-graph.js";
 import type { ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
-/** A view of the worktree as it is now. Builds the base first when it is missing or outdated. */
+/** A view of the worktree as it is now. */
 export async function withCurrentGraph<T>(
   cwd: string,
   use: (view: UnifiedReadView, paths: ResolvedWorktreeStorePaths) => T | Promise<T>,
 ): Promise<T> {
-  const { resolveGraphContext, runIndexCommand } = await import("./index-cmd.js");
-  let context = await resolveGraphContext(cwd);
-  if (!context.paths.baseExists || isOutdated(context.paths.baseDbPath)) {
-    await runIndexCommand(cwd, { progress: false });
-    context = await resolveGraphContext(cwd);
-  } else {
-    const registry = await context.openRegistry();
-    await reconcileWorktree({
-      worktreeRoot: context.paths.worktreeRoot,
-      baseDbPath: context.paths.baseDbPath,
-      deltaDbPath: context.paths.deltaDbPath,
-      baseSha: context.paths.baseSha,
-      extractFile: (ctx) => registry.extractFile(ctx),
-      loadResolvers: (files) => registry.loadProviders(files),
-      resolveModule: (ctx) => registry.resolveModule(ctx),
-      maxFileBytes: context.paths.config?.cache?.maxFileBytes,
-    });
-  }
-  const view = new UnifiedReadView(context.paths.baseDbPath, context.paths.deltaDbPath);
-  try {
-    return await use(view, context.paths);
-  } finally {
-    view.close();
-  }
-}
-
-function isOutdated(baseDbPath: string): boolean {
-  const view = new UnifiedReadView(baseDbPath);
-  try {
-    return view.isOutdated();
-  } finally {
-    view.close();
-  }
+  return withFreshGraph(cwd, {}, async (paths) => {
+    const view = new UnifiedReadView(paths.baseDbPath, paths.deltaDbPath);
+    try {
+      return await use(view, paths);
+    } finally {
+      view.close();
+    }
+  });
 }
 
 function result(ruleId: string, level: "error" | "warning", file: string, line: number, text: string): SarifResult {

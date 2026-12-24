@@ -18,9 +18,15 @@ description: Core Kolid MCP & Control Plane guide (TS, Rust, SQL, JSON). Use to 
 3. `kolid-review` (Osmani) — 5-Axis Review + Anti-Rationalization Gate
 4. `kolid-qa` (gstack) — Real Runtime E2E -> Regression Test + `.kolid/learnings/` Scar
 
+## Before You Start
+When the person names the part to change, agree on it with `kolid scope set <path>`. If the work turns out to need more, say why and ask the person to run `kolid scope add <path>`.
+
 ## Before You Say It Is Done
 Run `kolid verify` after the last edit. The Stop hook blocks without a passing run of the affected tests when `proof` is set in `kolid.json`.
 
+After writing tests, `kolid verify --probe` lists mistakes they would miss. Add the check that is missing, unless the mistake changes nothing that matters.
+
 ## Hard Rules
+- Never skip a test, drop an assertion or silence a check to get a pass. If one is wrong, say so and why.
 - Never bypass `PreToolUse` or `Stop` hook blocks.
 - Never edit `.kolid/baseline.sarif`, or `proof.command` in `kolid.json`, to silence a failing check.

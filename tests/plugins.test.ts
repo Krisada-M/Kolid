@@ -142,9 +142,11 @@ test("domain plugin stores stay separate after trust or module changes", (t) => 
   assert.match(impact("FirstSymbol", "--allow-plugins"), /Target: demo:\/\/FirstSymbol/);
   assert.doesNotMatch(impact("FirstSymbol"), /Target: demo:\/\/FirstSymbol/);
   writeFileSync(modulePath, provider("SecondSymbol"));
-  const missing = run(cwd, ["impact", "FirstSymbol", "--allow-plugins"]);
-  assert.equal(missing.status, 1, missing.stderr);
-  assert.match(missing.stderr, /Run 'kolid index --allow-plugins' first/);
+  // The changed plugin has a store of its own, which is built when it is first needed.
+  const changed = run(cwd, ["impact", "FirstSymbol", "--allow-plugins"]);
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.match(changed.stderr, /no usable index, building it now/);
+  assert.doesNotMatch(changed.stdout, /Target: demo:\/\/FirstSymbol/);
   const rebuild = run(cwd, ["index", "--no-progress", "--allow-plugins"]);
   assert.equal(rebuild.status, 0, rebuild.stderr);
   assert.match(impact("SecondSymbol", "--allow-plugins"), /Target: demo:\/\/SecondSymbol/);
