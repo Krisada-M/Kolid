@@ -21,7 +21,7 @@ import { ENV_TEMPLATES, EXCLUDED_LOCKFILES, isEnvTemplate, isOpenApiYaml } from 
 import { readKolidConfig, type KolidConfig, type KolidPluginConfig } from "@kolid/harness";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { startExtractWorkers } from "../extract-pool.js";
-import { createIndexProgressRenderer } from "./progress.js";
+import { startIndexProgress } from "./progress.js";
 
 function readTrustedDomainPlugins(cwd: string, allowPlugins?: boolean): readonly KolidPluginConfig[] {
   if (allowPlugins !== true && process.env["KOLID_ALLOW_PLUGINS"] !== "1") return [];
@@ -163,20 +163,20 @@ export async function runIndexCommand(
   cwd: string,
   options: RunIndexOptions = {},
 ): Promise<{ exitCode: 0; stdout: string }> {
-  const { paths, openRegistry, usesPlugins } = await resolveGraphContext(cwd, options);
-  const registry = await openRegistry();
   const start = performance.now();
-
-  const progress = createIndexProgressRenderer({
-    enabled: options.progress,
-  });
-
-  const matchers = registry.getMatcherMetadata();
-  const { maxFileBytes, maxBaseSnapshots } = paths.config?.cache ?? {};
-  const extractFile: ExtractFileFn = (ctx) => registry.extractFile(ctx);
-  const resolveModule: ResolveModuleFn = (ctx) => registry.resolveModule(ctx);
+  // Before anything else: finding the base alone can take seconds in a large repository.
+  const progress = startIndexProgress(options.progress);
+  let paths: ResolvedWorktreeStorePaths;
   let report: { indexedFiles: number; failedFiles: number; retriedRefs: number };
   try {
+    const context = await resolveGraphContext(cwd, options);
+    const { openRegistry, usesPlugins } = context;
+    paths = context.paths;
+    const registry = await openRegistry();
+    const matchers = registry.getMatcherMetadata();
+    const { maxFileBytes, maxBaseSnapshots } = paths.config?.cache ?? {};
+    const extractFile: ExtractFileFn = (ctx) => registry.extractFile(ctx);
+    const resolveModule: ResolveModuleFn = (ctx) => registry.resolveModule(ctx);
     // Always rebuild the exact merge-base snapshot from committed content; never a fallback SHA.
     report = await buildBaseStore({
       repoRoot: paths.worktreeRoot,

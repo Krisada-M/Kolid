@@ -17,6 +17,8 @@ function isUnusable(baseDbPath: string): boolean {
 
 export interface FreshGraphOptions {
   allowPlugins?: boolean | undefined;
+  /** Draws the progress of a rebuild, for commands a person runs. */
+  progress?: boolean | undefined;
   /** Told before the whole repository has to be read, which can take a while. */
   onRebuild?: (() => void) | undefined;
 }
@@ -28,11 +30,11 @@ export interface FreshGraphOptions {
 export async function freshGraph(cwd: string, options: FreshGraphOptions = {}): Promise<ResolvedWorktreeStorePaths> {
   // Needs the parsers, so only this path loads them.
   const { resolveGraphContext, runIndexCommand } = await import("./index-cmd.js");
-  const { onRebuild, ...trust } = options;
+  const { onRebuild, progress = false, ...trust } = options;
   const plugins = options.allowPlugins === undefined ? undefined : trust;
   const rebuild = async (): Promise<ResolvedWorktreeStorePaths> => {
     onRebuild?.();
-    await runIndexCommand(cwd, { progress: false, ...plugins });
+    await runIndexCommand(cwd, { progress, ...plugins });
     return (await resolveGraphContext(cwd, plugins)).paths;
   };
   const { paths, openRegistry } = await resolveGraphContext(cwd, plugins);

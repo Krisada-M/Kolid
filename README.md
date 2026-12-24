@@ -142,6 +142,16 @@ It checks what an agent depends on: `kolid` on PATH, the MCP server, hooks, `kol
 
 A missing, outdated or damaged index is built again by itself. A checker plugin runs in its own process and has 60 seconds (`timeoutSeconds`); one that fails blocks with its reason. A domain plugin that fails on a file costs only that file.
 
+### Progress animation
+
+`KOLID_ACCENT` sets its color: `gold` (default), `cyan`, `emerald`, `violet`, `crimson`, or `mono` for none. It turns emerald while the index is saved.
+
+```bash
+export KOLID_ACCENT=violet
+```
+
+It becomes a plain one-line bar with `NO_COLOR=1` or in a terminal narrower than 72 columns. Nothing is drawn with `--no-progress`, with `CI=true`, or when stderr is not a terminal, as when an agent runs Kolid.
+
 ## Code graph
 
 ```bash

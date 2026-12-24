@@ -17,7 +17,7 @@ const announceRebuild = (): void => {
 };
 
 async function runQuery(cwd: string, tool: KolidMcpToolName, args: Record<string, unknown>, options: { allowPlugins?: boolean }): Promise<{ exitCode: 0; stdout: string }> {
-  const { text } = await withFreshGraph(cwd, { ...options, onRebuild: announceRebuild }, (paths) => invokeKolidMcpTool(contextOf(paths), tool, args));
+  const { text } = await withFreshGraph(cwd, { ...options, progress: true, onRebuild: announceRebuild }, (paths) => invokeKolidMcpTool(contextOf(paths), tool, args));
   return { exitCode: 0, stdout: text };
 }
 
