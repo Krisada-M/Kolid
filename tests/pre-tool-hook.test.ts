@@ -265,6 +265,23 @@ describe("kolid hook pre-tool", () => {
     }
   });
 
+  for (const command of [
+    "rtk rm .kolid/baseline.sarif",
+    "rtk git checkout HEAD -- .kolid/baseline.sarif",
+    "rtk -u proxy sh -c 'rm .kolid/baseline.sarif'",
+    "timeout -k 1 5 rm .kolid/baseline.sarif",
+  ]) {
+    it(`sees through a wrapper: ${command}`, () => {
+      assert.equal(runPreToolHook({ tool_name: "Bash", tool_input: { command } }).status, 2);
+    });
+  }
+
+  it("lets a wrapped command that changes nothing through", () => {
+    for (const command of ["rtk git status", "rtk test pnpm test", "timeout 5 ls .kolid"]) {
+      assert.equal(runPreToolHook({ tool_name: "Bash", tool_input: { command } }).status, 0, command);
+    }
+  });
+
   it("blocks parent deletion, `>&`, find, xargs and symlinks that reach a protected path", (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "kolid-hook-reach-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));

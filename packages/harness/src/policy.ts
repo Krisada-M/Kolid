@@ -20,7 +20,9 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
 ];
 
 const FILE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-const SHELL_WRAPPERS = new Set(["env", "sudo", "command", "nohup", "time", "nice", "exec", "builtin"]);
+const SHELL_WRAPPERS = new Set(["env", "sudo", "command", "nohup", "time", "nice", "exec", "builtin", "timeout", "rtk"]);
+/** `rtk proxy <command>` and its like; any other word after `rtk` is the command itself. */
+const RTK_RUNNERS = new Set(["proxy", "bypass", "err", "test", "summary", "run"]);
 const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh"]);
 /** Words that may precede a command inside groups and compound statements. */
 const SHELL_KEYWORDS = new Set(["{", "!", "if", "then", "elif", "else", "while", "until", "do"]);
@@ -240,7 +242,8 @@ function stripWrapperCommands(argv: readonly string[]): { argv: readonly string[
         if (
           (name === "sudo" && (arg === "-u" || arg === "-g" || arg === "-C" || arg === "-h")) ||
           (name === "env" && (arg === "-u" || arg === "-S")) ||
-          (name === "nice" && arg === "-n")
+          (name === "nice" && arg === "-n") ||
+          (name === "timeout" && (arg === "-s" || arg === "-k" || arg === "--signal" || arg === "--kill-after"))
         ) {
           idx += 2;
           continue;
@@ -252,6 +255,8 @@ function stripWrapperCommands(argv: readonly string[]): { argv: readonly string[
         idx++;
         continue;
       }
+      // The duration of `timeout 5 cmd`.
+      if (name === "timeout" || (name === "rtk" && RTK_RUNNERS.has(arg))) idx++;
       break;
     }
   }
