@@ -3,8 +3,7 @@ import type { RunCheckOutcome } from "./commands/check.js";
 import { runHookCommand } from "./commands/hook.js";
 
 /** Unsafe or invalid kolid.json exits 2 so callers can tell it apart from blocking findings (exit 1). */
-function reportConfigError(command: string, error: unknown): 2 {
-  if (!(error instanceof ConfigSafetyError)) throw error;
+function reportConfigError(command: string, error: ConfigSafetyError): 2 {
   process.stderr.write(`kolid ${command}: ${error.message.replaceAll("\n", " ")}\n`);
   return 2;
 }
@@ -28,7 +27,10 @@ export async function runCli(
   try {
     return await runCommand(command, rest, cwd, delimiter, allowPlugins);
   } catch (error) {
-    return reportConfigError(command ?? "", error);
+    if (error instanceof ConfigSafetyError) return reportConfigError(command ?? "", error);
+    const debug = process.env["KOLID_DEBUG"] === "1";
+    process.stderr.write(`kolid ${command ?? ""}: ${error instanceof Error ? (debug ? error.stack : error.message) : String(error)}\n`);
+    return 1;
   }
 }
 
@@ -40,6 +42,12 @@ async function runCommand(
   allowPlugins: boolean,
 ): Promise<number> {
   switch (command) {
+    case "--version":
+    case "version": {
+      const { kolidVersion } = await import("./version.js");
+      process.stdout.write(`${kolidVersion()}\n`);
+      return 0;
+    }
     case "init": {
       const { runInitCommand } = await import("./commands/init.js");
       return runInitCommand(cwd, { claude: rest.includes("--claude") });
@@ -194,13 +202,17 @@ async function runCommand(
       process.stderr.write("Usage: kolid baseline merge <base> <ours> <theirs> [path]\n");
       return 1;
     }
+    case "doctor": {
+      const { runDoctorCommand } = await import("./commands/doctor.js");
+      return runDoctorCommand(cwd);
+    }
     case "setup": {
       const { runSetupCommand } = await import("./commands/setup.js");
       return runSetupCommand(rest, cwd);
     }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, style, plugin, baseline, setup\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, style, plugin, baseline, setup, doctor\n`,
       );
       return 1;
   }

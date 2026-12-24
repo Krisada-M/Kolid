@@ -66,6 +66,9 @@ function createSourceResolver(cwd: string): (relativeUri: string) => string | un
   };
 }
 
+/** A linter that hangs must not hold the agent forever. */
+const TOOL_TIMEOUT_MS = 600_000;
+
 function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
   let rawOutput: string;
   try {
@@ -73,7 +76,8 @@ function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: TOOL_TIMEOUT_MS,
     });
   } catch (err) {
     // Linters commonly exit 1 while still printing valid SARIF to stdout

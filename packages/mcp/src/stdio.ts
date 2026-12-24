@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { isDamagedStore, removeStore } from "@kolid/store";
 import {
   KOLID_MCP_TOOLS,
   invokeKolidMcpTool,
@@ -60,6 +61,9 @@ const TOOL_SCHEMAS: Record<KolidMcpToolName, Record<string, unknown>> = {
   },
 };
 
+/** Newest first. The tools use nothing that differs between them. */
+const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+
 const VALID_TOOL_NAMES = new Set<string>(KOLID_MCP_TOOLS.map((t) => t.name));
 
 /**
@@ -68,6 +72,7 @@ const VALID_TOOL_NAMES = new Set<string>(KOLID_MCP_TOOLS.map((t) => t.name));
 export function handleMcpJsonRpcRequest(
   ctx: McpServerContext,
   req: JsonRpcRequest,
+  version = "unknown",
 ): JsonRpcResponse | undefined {
   // Notifications have no id and expect no response
   if (req.id === undefined) {
@@ -81,13 +86,13 @@ export function handleMcpJsonRpcRequest(
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: "2024-11-05",
+        protocolVersion: PROTOCOL_VERSIONS.find((v) => v === req.params?.["protocolVersion"]) ?? PROTOCOL_VERSIONS[0],
         capabilities: {
           tools: { listChanged: false },
         },
         serverInfo: {
           name: "kolid-mcp",
-          version: "0.1.0",
+          version,
         },
       },
     };
@@ -140,7 +145,12 @@ export function handleMcpJsonRpcRequest(
         },
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      let msg = err instanceof Error ? err.message : String(err);
+      if (isDamagedStore(err)) {
+        removeStore(ctx.baseDbPath);
+        if (ctx.deltaDbPath !== undefined) removeStore(ctx.deltaDbPath);
+        msg = "The index was damaged and has been removed. Ask again to build a new one.";
+      }
       return {
         jsonrpc: "2.0",
         id,
@@ -167,10 +177,18 @@ export type McpContextResolver = () => McpServerContext | Promise<McpServerConte
  */
 export async function handleMcpRequest(
   resolveContext: McpContextResolver,
-  req: JsonRpcRequest,
+  message: unknown,
+  version?: string | undefined,
 ): Promise<JsonRpcResponse | undefined> {
+  if (typeof message !== "object" || message === null || typeof (message as { method?: unknown }).method !== "string") {
+    // A reply to something this server never asked needs no answer; anything else is malformed.
+    if (typeof message === "object" && message !== null && ("result" in message || "error" in message)) return undefined;
+    return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request: expected an object with a method" } };
+  }
+  const given = message as JsonRpcRequest;
+  const req: JsonRpcRequest = typeof given.params === "object" && given.params !== null ? given : { ...given, params: undefined };
   if (req.method !== "tools/call" || req.id === undefined) {
-    return handleMcpJsonRpcRequest({ worktreeRoot: "", baseDbPath: "" }, req);
+    return handleMcpJsonRpcRequest({ worktreeRoot: "", baseDbPath: "" }, req, version);
   }
   let ctx: McpServerContext;
   try {
@@ -183,14 +201,25 @@ export async function handleMcpRequest(
       result: { content: [{ type: "text", text: `Error: ${msg}` }], isError: true },
     };
   }
-  return handleMcpJsonRpcRequest(ctx, req);
+  return handleMcpJsonRpcRequest(ctx, req, version);
+}
+
+/** One message or a batch, as the older protocol versions allow. Undefined when nothing is to be sent back. */
+export async function answerMcp(resolveContext: McpContextResolver, message: unknown, version?: string | undefined): Promise<JsonRpcResponse | JsonRpcResponse[] | undefined> {
+  if (!Array.isArray(message) || message.length === 0) return handleMcpRequest(resolveContext, message, version);
+  const answers: JsonRpcResponse[] = [];
+  for (const one of message as unknown[]) {
+    const answer = await handleMcpRequest(resolveContext, one, version);
+    if (answer !== undefined) answers.push(answer);
+  }
+  return answers.length === 0 ? undefined : answers;
 }
 
 /**
  * Start a line-delimited JSON-RPC 2.0 stdio MCP server (`kolid mcp`).
  * Resolves once stdin closes and every queued request is answered.
  */
-export function startMcpStdioServer(resolveContext: McpContextResolver): Promise<void> {
+export function startMcpStdioServer(resolveContext: McpContextResolver, version?: string | undefined): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     // Requests are answered one at a time, in arrival order.
     let queue: Promise<void> = Promise.resolve();
@@ -228,9 +257,9 @@ export function startMcpStdioServer(resolveContext: McpContextResolver): Promise
     rl.on("line", (line) => {
       const trimmed = line.trim();
       if (trimmed.length === 0) return;
-      let parsed: JsonRpcRequest;
+      let parsed: unknown;
       try {
-        parsed = JSON.parse(trimmed) as JsonRpcRequest;
+        parsed = JSON.parse(trimmed);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const errResp: JsonRpcResponse = {
@@ -244,7 +273,7 @@ export function startMcpStdioServer(resolveContext: McpContextResolver): Promise
 
       queue = queue
         .then(async () => {
-          const response = await handleMcpRequest(resolveContext, parsed);
+          const response = await answerMcp(resolveContext, parsed, version);
           if (response !== undefined) {
             process.stdout.write(JSON.stringify(response) + "\n");
           }
@@ -254,6 +283,8 @@ export function startMcpStdioServer(resolveContext: McpContextResolver): Promise
 
     rl.once("close", () => void queue.then(finish));
     rl.once("error", fail);
+    // The agent went away; there is nobody left to answer.
+    process.stdout.once("error", finish);
     process.stdin.once("end", onEnd);
     process.stdin.once("error", onError);
   });

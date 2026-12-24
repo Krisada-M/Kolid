@@ -219,6 +219,11 @@ export async function runIndexCommand(
   let coverage: StoreCoverageSummary;
   try {
     coverage = view.getCoverageSummary(listTrackedFiles(paths.worktreeRoot));
+    const { failedFiles } = view.getStatus();
+    // Broken syntax is common in test data; a failing plugin is something to act on.
+    const byPlugin = failedFiles.filter((f) => f.error?.startsWith("plugin "));
+    for (const f of byPlugin.slice(0, 5)) process.stderr.write(`kolid index: ${f.filePath}: ${f.error}\n`);
+    if (byPlugin.length > 5) process.stderr.write(`kolid index: ${byPlugin.length - 5} more files failed in a plugin; see kolid status\n`);
   } finally {
     view.close();
   }

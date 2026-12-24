@@ -20,10 +20,20 @@ function git(root: string, args: string[]): Buffer {
   return execFileSync("git", args, { cwd: root, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024 * 1024 * 1024 });
 }
 
+function isRepository(root: string): boolean {
+  try {
+    git(root, ["rev-parse", "--git-dir"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const NOT_CODE = [":(exclude,glob)**/*.md", ":(exclude,top).kolid"];
 
 /** Changed paths since the merge base, with prose left out: editing a README does not undo a test run. */
 function changedPaths(paths: ResolvedWorktreeStorePaths): { tracked: string[]; untracked: string[] } {
+  if (!isRepository(paths.worktreeRoot)) throw new Error(`${paths.worktreeRoot} is not a Git repository, so there is no change to look at`);
   const list = (args: string[]): string[] => git(paths.worktreeRoot, args).toString("utf8").split("\0").filter((p) => p !== "");
   return {
     tracked: paths.indexBaseSha === "WORKTREE" ? [] : list(["diff", "--name-only", "--no-renames", "-z", paths.indexBaseSha, "--", ".", ...NOT_CODE]),

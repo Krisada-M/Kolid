@@ -1,7 +1,10 @@
-import { pathToFileURL } from "node:url";
+import { fork } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { KolidPluginConfig } from "@kolid/harness";
 import { resolveSafeRepoModulePath } from "@kolid/kernel";
 import { parseSarifLog, type SarifLog } from "@kolid/sarif";
+import type { PluginAnswer, PluginJob } from "../plugin-host.js";
 
 export const CHECKER_TOOL_PREFIX = "kolid-plugin/";
 
@@ -90,39 +93,69 @@ function validateCheckerLog(log: SarifLog): void {
   }
 }
 
+const DEFAULT_TIMEOUT_SECONDS = 60;
+
+function hostScript(): string {
+  // The npm bundle keeps this file in a directory of chunks, below the host.
+  const found = ["../plugin-host.js", "../../plugin-host.js"].map((p) => fileURLToPath(new URL(p, import.meta.url))).find(existsSync);
+  if (found === undefined) throw new Error("Kolid is installed incompletely: plugin-host.js is missing");
+  return found;
+}
+
+/** What the plugin returned, as text. Rejects when it fails, leaves without an answer, or takes too long. */
+function askPlugin(id: string, job: PluginJob, timeoutSeconds: number): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    // What a plugin prints goes to stderr: stdout belongs to the command, and some agents parse it.
+    const child = fork(hostScript(), [], { stdio: ["ignore", 2, 2, "ipc"], execArgv: [] });
+    let settled = false;
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      finish();
+    };
+    const fail = (why: string): void => settle(() => reject(new Error(`Checker plugin "${id}" ${why}`)));
+    const timer = setTimeout(() => {
+      fail(`did not finish in ${timeoutSeconds} s. Raise "timeoutSeconds" in kolid.json if it needs longer.`);
+      child.kill("SIGKILL");
+    }, timeoutSeconds * 1000);
+    child.once("message", (answer: PluginAnswer) => {
+      if ("error" in answer) fail(answer.error.startsWith("must export") ? answer.error : `failed: ${answer.error}`);
+      else settle(() => resolve(answer.output));
+    });
+    child.once("error", (error) => fail(`could not start: ${error.message}`));
+    child.once("exit", (code, signal) => fail(`stopped (${signal ?? `exit ${code}`}) without an answer.`));
+    child.send(job);
+  });
+}
+
+function toLog(id: string, output: string | undefined): SarifLog {
+  let log: SarifLog;
+  try {
+    if (output === undefined) throw new Error("missing result");
+    log = parseSarifLog(output);
+    validateCheckerLog(log);
+  } catch (error) {
+    const detail = error instanceof Error && !error.message.startsWith("Invalid SARIF") && !error.message.startsWith("Unsupported SARIF")
+      ? ` ${error.message}` : "";
+    throw new Error(`Checker plugin "${id}" returned invalid SARIF.${detail}`);
+  }
+  for (const run of log.runs) run.tool.driver.name = `${CHECKER_TOOL_PREFIX}${encodeURIComponent(id)}/${run.tool.driver.name.trim()}`;
+  return log;
+}
+
+/** Fails when any plugin does: a check that did not run must not look like one that passed. */
 export async function runCheckerPlugins(
   repoRoot: string,
   files: readonly string[],
   plugins: readonly KolidPluginConfig[],
 ): Promise<SarifLog[]> {
   const selected = plugins.filter((plugin) => plugin.type === "checker" && plugin.enabled !== false);
-  const modules = await Promise.all(selected.map(async (plugin) => ({
-    id: plugin.id,
-    modulePath: await resolveSafeRepoModulePath(repoRoot, plugin.module),
+  const jobs = await Promise.all(selected.map(async ({ id, module, timeoutSeconds }) => ({
+    id,
+    modulePath: await resolveSafeRepoModulePath(repoRoot, module),
+    seconds: timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS,
   })));
-  const logs: SarifLog[] = [];
-  for (const { id, modulePath } of modules) {
-    // Repository plugin specifiers exist only at runtime, so static imports cannot load them.
-    const exports: Record<string, unknown> = await import(pathToFileURL(modulePath).href);
-    const check = exports["default"] ?? exports["check"];
-    if (typeof check !== "function") throw new Error(`Checker plugin "${id}" must export a function`);
-    const output: unknown = await check({ repoRoot, files });
-    let log: SarifLog;
-    try {
-      const text = typeof output === "string" ? output : JSON.stringify(output);
-      if (typeof text !== "string") throw new Error("missing result");
-      log = parseSarifLog(text);
-      validateCheckerLog(log);
-    } catch (error) {
-      const detail = error instanceof Error && !error.message.startsWith("Invalid SARIF") && !error.message.startsWith("Unsupported SARIF")
-        ? ` ${error.message}` : "";
-      throw new Error(`Checker plugin "${id}" returned invalid SARIF.${detail}`);
-    }
-    const toolPrefix = `${CHECKER_TOOL_PREFIX}${encodeURIComponent(id)}/`;
-    for (const run of log.runs) {
-      run.tool.driver.name = toolPrefix + run.tool.driver.name.trim();
-    }
-    logs.push(log);
-  }
-  return logs;
+  return Promise.all(jobs.map(async ({ id, modulePath, seconds }) =>
+    toLog(id, await askPlugin(id, { modulePath, input: { repoRoot, files } }, seconds))));
 }

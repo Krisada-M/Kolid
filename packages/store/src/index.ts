@@ -9,11 +9,13 @@ export {
 export { DELTA_CONTROL_SCHEMA_SQL, GRAPH_VERSION, SHARED_SCHEMA_SQL } from "./schema.js";
 
 export {
+  isDamagedStore,
   isUnsafeWalMountPath,
   openReadOnlyDb,
   openWritableDb,
   readBaseStoreSha,
   readStoreMeta,
+  removeStore,
   resolveCacheRoot,
   runImmediateTransaction,
 } from "./sqlite-compat.js";

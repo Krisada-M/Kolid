@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { McpServerContext } from "./server.js";
-import { handleMcpRequest, type JsonRpcRequest } from "./stdio.js";
+import { answerMcp } from "./stdio.js";
 
 export interface HttpMcpServerOptions {
   host?: string | undefined;
   port?: number | undefined;
+  version?: string | undefined;
   resolveContext: (req: IncomingMessage) => McpServerContext | Promise<McpServerContext>;
 }
 
@@ -90,9 +91,9 @@ export function createStatelessMcpHttpServer(options: HttpMcpServerOptions): Ser
         return;
       }
 
-      let parsed: JsonRpcRequest;
+      let parsed: unknown;
       try {
-        parsed = JSON.parse(rawBody) as JsonRpcRequest;
+        parsed = JSON.parse(rawBody);
       } catch (err) {
         writeJson(res, 400, {
           jsonrpc: "2.0",
@@ -102,7 +103,7 @@ export function createStatelessMcpHttpServer(options: HttpMcpServerOptions): Ser
         return;
       }
 
-      const rpcResponse = await handleMcpRequest(() => options.resolveContext(req), parsed);
+      const rpcResponse = await answerMcp(() => options.resolveContext(req), parsed, options.version);
       if (rpcResponse === undefined) {
         res.writeHead(202);
         res.end();

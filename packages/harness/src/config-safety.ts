@@ -65,6 +65,8 @@ export interface KolidPluginConfig {
   type: "domain" | "checker";
   module: string;
   enabled?: boolean | undefined;
+  /** How long a checker may run, or a domain plugin may take for one file (default 60 and 10). */
+  timeoutSeconds?: number | undefined;
 }
 
 export interface KolidConfig {
@@ -107,7 +109,7 @@ export interface KolidConfig {
 }
 
 const ROOT_KEYS = new Set(["$schema", "version", "baseRef", "cache", "domains", "protectedPaths", "sarif", "hooks", "style", "plugins", "contracts", "duplicates", "proof"]);
-const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled"]);
+const PLUGIN_KEYS = new Set(["id", "type", "module", "enabled", "timeoutSeconds"]);
 const CACHE_KEYS = new Set(["maxBaseSnapshots", "maxFileBytes", "maxJsonBytes"]);
 const DOMAIN_KEYS = new Set(["ts", "rust", "sql", "json", "go", "python"]);
 const SARIF_KEYS = new Set(["baselinePath", "failOnSeverity", "tools"]);
@@ -319,6 +321,9 @@ export function validateKolidConfig(
         }
         if (plugin.enabled !== undefined && typeof plugin.enabled !== "boolean") {
           errors.push(`"${prefix}.enabled" must be a boolean`);
+        }
+        if (plugin.timeoutSeconds !== undefined && !isIntInRange(plugin.timeoutSeconds, 1, 3600)) {
+          errors.push(`"${prefix}.timeoutSeconds" must be an integer from 1 to 3600`);
         }
       });
     }

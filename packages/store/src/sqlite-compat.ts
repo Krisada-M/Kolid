@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as nodeSqlite from "node:sqlite";
@@ -77,8 +77,27 @@ export function resolveCacheRoot(
   };
 }
 
+/** A store that was cut short or overwritten. It only caches what the repository says, so it can be made again. */
+export function isDamagedStore(error: unknown): boolean {
+  return error instanceof Error && /database disk image is malformed|file is not a database|malformed database schema|disk I\/O error/.test(error.message);
+}
+
+export function removeStore(dbPath: string): void {
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
+}
+
 export function openWritableDb(dbPath: string, includeDeltaTables: boolean): SqliteDatabase {
   mkdirSync(dirname(dbPath), { recursive: true });
+  try {
+    return openForWriting(dbPath, includeDeltaTables);
+  } catch (error) {
+    if (!isDamagedStore(error)) throw error;
+    removeStore(dbPath);
+    return openForWriting(dbPath, includeDeltaTables);
+  }
+}
+
+function openForWriting(dbPath: string, includeDeltaTables: boolean): SqliteDatabase {
   const Ctor = getDatabaseCtor();
   const db = new Ctor(dbPath, {
     readOnly: false,
@@ -86,17 +105,22 @@ export function openWritableDb(dbPath: string, includeDeltaTables: boolean): Sql
     allowExtension: false,
     timeout: 5000,
   });
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA journal_mode = WAL;");
-  // Kolid 0.3.1 and older kept edges in a table of that name. Nothing in such a store is usable.
-  const old = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get();
-  if (old !== undefined) runImmediateTransaction(db, () => dropEverything(db));
-  db.exec(SHARED_SCHEMA_SQL);
-  if (includeDeltaTables) {
-    db.exec(DELTA_CONTROL_SCHEMA_SQL);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA journal_mode = WAL;");
+    // Kolid 0.3.1 and older kept edges in a table of that name. Nothing in such a store is usable.
+    const old = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'edges'").get();
+    if (old !== undefined) runImmediateTransaction(db, () => dropEverything(db));
+    db.exec(SHARED_SCHEMA_SQL);
+    if (includeDeltaTables) {
+      db.exec(DELTA_CONTROL_SCHEMA_SQL);
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return db;
 }
 
 function dropEverything(db: SqliteDatabase): void {

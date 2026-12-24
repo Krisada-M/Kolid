@@ -203,6 +203,7 @@ export function invokeKolidMcpTool(
 
       case "kolid_impact": {
         const target = typeof args["target"] === "string" ? args["target"] : "";
+        if (target.trim() === "") throw new Error('"target" must name a symbol, such as Server.start or ts://src/server.ts#start');
         const maxDepth = typeof args["maxDepth"] === "number" ? args["maxDepth"] : 4;
         const impact = computeReverseImpact(view, target, { maxDepth, mentions: mentionsIn(ctx.worktreeRoot) });
         const lines = [

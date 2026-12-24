@@ -3,68 +3,30 @@ import {
   invokeKolidMcpTool,
   startMcpStdioServer,
   startStatelessMcpHttpServer,
+  type KolidMcpToolName,
+  type McpServerContext,
 } from "@kolid/mcp";
-import { reconcileWorktree } from "@kolid/store";
-import { resolveWorktreeStorePaths } from "./graph-paths.js";
+import { kolidVersion } from "../version.js";
+import { freshGraph, withFreshGraph } from "./fresh-graph.js";
+import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
-async function ensureFreshOverlay(cwd: string, options?: { allowPlugins?: boolean }) {
-  // Reconcile needs the provider registry, so load the ingest-backed index module only on this path.
-  const { resolveGraphContext } = await import("./index-cmd.js");
-  const { paths, usesPlugins, openRegistry } = await resolveGraphContext(cwd, options);
-  if (!existsSync(paths.baseDbPath)) {
-    throw new Error(
-      usesPlugins
-        ? `Trusted domain plugin store not found at ${paths.baseDbPath}. Run 'kolid index --allow-plugins' first.`
-        : `Base store not found at ${paths.baseDbPath}. Run 'kolid index' first.`,
-    );
-  }
-  const registry = await openRegistry();
-  await reconcileWorktree({
-    worktreeRoot: paths.worktreeRoot,
-    baseDbPath: paths.baseDbPath,
-    deltaDbPath: paths.deltaDbPath,
-    baseSha: paths.baseSha,
-    extractFile: (ctx) => registry.extractFile(ctx),
-    loadResolvers: (paths) => registry.loadProviders(paths),
-    resolveModule: (ctx) => registry.resolveModule(ctx),
-    maxFileBytes: paths.config?.cache?.maxFileBytes,
-  });
-  return paths;
+const contextOf = ({ worktreeRoot, baseDbPath, deltaDbPath }: ResolvedWorktreeStorePaths): McpServerContext => ({ worktreeRoot, baseDbPath, deltaDbPath });
+
+const announceRebuild = (): void => {
+  process.stderr.write("kolid: no usable index, building it now...\n");
+};
+
+async function runQuery(cwd: string, tool: KolidMcpToolName, args: Record<string, unknown>, options: { allowPlugins?: boolean }): Promise<{ exitCode: 0; stdout: string }> {
+  const { text } = await withFreshGraph(cwd, { ...options, onRebuild: announceRebuild }, (paths) => invokeKolidMcpTool(contextOf(paths), tool, args));
+  return { exitCode: 0, stdout: text };
 }
 
-export async function runImpactCommand(
-  cwd: string,
-  target: string,
-  options: { allowPlugins?: boolean } = {},
-): Promise<{ exitCode: 0; stdout: string }> {
-  const paths = await ensureFreshOverlay(cwd, options);
-  const res = invokeKolidMcpTool(
-    {
-      worktreeRoot: paths.worktreeRoot,
-      baseDbPath: paths.baseDbPath,
-      deltaDbPath: paths.deltaDbPath,
-    },
-    "kolid_impact",
-    { target },
-  );
-  return { exitCode: 0, stdout: res.text };
+export function runImpactCommand(cwd: string, target: string, options: { allowPlugins?: boolean } = {}): Promise<{ exitCode: 0; stdout: string }> {
+  return runQuery(cwd, "kolid_impact", { target }, options);
 }
 
-export async function runDiffCommand(
-  cwd: string,
-  options: { allowPlugins?: boolean } = {},
-): Promise<{ exitCode: 0; stdout: string }> {
-  const paths = await ensureFreshOverlay(cwd, options);
-  const res = invokeKolidMcpTool(
-    {
-      worktreeRoot: paths.worktreeRoot,
-      baseDbPath: paths.baseDbPath,
-      deltaDbPath: paths.deltaDbPath,
-    },
-    "kolid_diff",
-    {},
-  );
-  return { exitCode: 0, stdout: res.text };
+export function runDiffCommand(cwd: string, options: { allowPlugins?: boolean } = {}): Promise<{ exitCode: 0; stdout: string }> {
+  return runQuery(cwd, "kolid_diff", {}, options);
 }
 
 export interface RunStatusOptions {
@@ -100,34 +62,54 @@ export async function runStatusCommand(
   };
 }
 
+/** Below the time limit agents commonly put on one tool call. */
+const BUILD_PATIENCE_MS = 25_000;
+
 export interface RunMcpOptions {
   http?: boolean | undefined;
   port?: number | undefined;
 }
 
 export async function runMcpCommand(cwd: string, options: RunMcpOptions = {}): Promise<void> {
-  // Fail at startup, not on the first call, when nothing is indexed.
-  await ensureFreshOverlay(cwd);
   // Serialized: parallel HTTP calls must not reconcile the same delta store at once.
   let previous: Promise<unknown> = Promise.resolve();
-  const resolveContext = () => {
+  let building = false;
+  /**
+   * The server starts whatever state the index is in, because an agent that sees it exit loses the
+   * tools for the whole session. A first index may outlast the agent's patience, so a call that has
+   * waited long enough is told to come back; the work goes on meanwhile.
+   */
+  const resolveContext = async (): Promise<McpServerContext> => {
     const next = previous.then(async () => {
-      const paths = await ensureFreshOverlay(cwd);
-      return {
-        worktreeRoot: paths.worktreeRoot,
-        baseDbPath: paths.baseDbPath,
-        deltaDbPath: paths.deltaDbPath,
-      };
+      try {
+        return contextOf(await freshGraph(cwd, { onRebuild: () => void (building = true) }));
+      } finally {
+        building = false;
+      }
     });
     previous = next.catch(() => undefined);
-    return next;
+    let timer: NodeJS.Timeout | undefined;
+    const patience = new Promise<never>((_, reject) => {
+      const check = (): void => {
+        if (building) reject(new Error("Kolid is reading this repository for the first time. Ask again in a minute."));
+        else timer = setTimeout(check, 1000);
+      };
+      timer = setTimeout(check, BUILD_PATIENCE_MS);
+    });
+    try {
+      return await Promise.race([next, patience]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
+  const version = kolidVersion();
 
   if (options.http === true) {
     const started = await startStatelessMcpHttpServer({
       host: "127.0.0.1",
       port: options.port ?? 0,
       resolveContext,
+      version,
     });
     process.stderr.write(`[kolid mcp] listening on ${started.url}\n`);
 
@@ -143,5 +125,5 @@ export async function runMcpCommand(cwd: string, options: RunMcpOptions = {}): P
     return;
   }
 
-  await startMcpStdioServer(resolveContext);
+  await startMcpStdioServer(resolveContext, version);
 }
