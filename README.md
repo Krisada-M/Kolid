@@ -109,6 +109,17 @@ It never touches your files. Some mistakes change nothing that matters, so this 
 
 `kolid check` and the Stop hook point out changes that make checks easier to pass: a test skipped or removed, fewer assertions, `@ts-ignore` and its like without a reason, an empty `catch`. Moved code does not count. `"standards": "block"` blocks them, `"off"` turns this off.
 
+### Settings that only get stricter
+
+A change cannot switch off its own gate. Kolid compares `kolid.json` with the base branch and blocks when it asks for less: `proof` or `contracts` removed, a limit raised, a rule or protected path dropped, `baseRef` moved, or the file deleted. New entries in the baseline count too, so a person approves once when a new rule meets old debt.
+
+```bash
+kolid settings            # what is weaker than on the base branch
+kolid settings approve    # a person accepts exactly these changes, on this machine
+```
+
+The write guard keeps an agent from approving. In CI, set `allow-settings-change` on the Action, for example from a label. Adding Kolid to a repository needs no approval.
+
 ### Task scope
 
 ```bash
@@ -186,7 +197,11 @@ For agents without hooks, and for pull requests from people:
   with:
     fetch-depth: 0
 - uses: Krisada-M/Kolid@main
+  with:
+    allow-settings-change: ${{ contains(github.event.pull_request.labels.*.name, 'kolid-settings-approved') }}
 ```
+
+The last two lines are optional. An agent that may edit labels or workflows can get around them.
 
 ## How well it works
 

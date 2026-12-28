@@ -10,6 +10,9 @@ inputs:
   verify:
     description: Run proof.command from kolid.json on the affected tests
     default: "true"
+  allow-settings-change:
+    description: Accept weaker gate settings or a grown baseline. Tie it to a label that only people can set.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -20,13 +23,20 @@ runs:
       run: npm install -g "@krisada-m/kolid@${KOLID_VERSION}"
     - name: Check contracts and rules
       shell: bash
+      env:
+        ALLOW_SETTINGS_CHANGE: ${{ inputs.allow-settings-change }}
       run: |
         if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
           echo "::error::Kolid needs history to find the merge base. Set fetch-depth: 0 on actions/checkout."
           exit 1
         fi
         kolid index
-        kolid check --ratchet
+        # Also fails when the base branch asks for proof and this change removed it.
+        if [ "$ALLOW_SETTINGS_CHANGE" = "true" ]; then
+          kolid check --ratchet --allow-settings-change
+        else
+          kolid check --ratchet
+        fi
     - name: Run the affected tests
       if: inputs.verify == 'true'
       shell: bash

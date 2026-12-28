@@ -6,6 +6,7 @@ import type { ChangedFile } from "@kolid/analyze";
 import { readKolidConfig, writeFileAtomic, type KolidProofConfig } from "@kolid/harness";
 import { changedLines } from "@kolid/store";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { isApproved, weakerGate } from "./settings.js";
 
 export const DEFAULT_TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/*.rs"];
 
@@ -114,7 +115,7 @@ export async function checkProof(cwd: string): Promise<ProofVerdict | undefined>
   const agreed = agreedCommand(paths);
   if (evidence === undefined) return { missing: "the affected tests have not been run", waive };
   if (evidence.stamp !== stamp) return { missing: "the code changed after the last test run", waive };
-  if (agreed !== undefined && evidence.command !== agreed) {
+  if (agreed !== undefined && evidence.command !== agreed && !(evidence.command === proof.command && isApproved(paths.worktreeRoot, weakerGate(paths)))) {
     return { missing: `"proof.command" differs from the base branch ("${agreed}"); a person has to approve that change`, waive };
   }
   if (evidence.exitCode !== 0) return { missing: `the affected tests failed (exit ${evidence.exitCode})`, waive };

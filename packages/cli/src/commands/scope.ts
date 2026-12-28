@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ConfigSafetyError, SCOPE_FILE, writeFileAtomic, type KolidConfig } from "@kolid/harness";
 import { globToRegExp } from "@kolid/harness/policy";
 import type { SarifLog } from "@kolid/sarif";
 import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { DEFAULT_TEST_GLOBS, fingerprint } from "./proof-state.js";
+import { excludeFromGit } from "./settings.js";
 
 /** The part of the repository one task may change, agreed on before the work starts. */
 interface Scope {
@@ -91,15 +92,6 @@ export function auditScope(paths: ResolvedWorktreeStorePaths, config: KolidConfi
   };
 }
 
-/** Keeps the file out of commits without touching a `.gitignore` that belongs to the project. */
-function excludeFromGit(root: string): void {
-  const path = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
-  const line = `/${SCOPE_FILE}`;
-  if (existsSync(path) && readFileSync(path, "utf8").split("\n").includes(line)) return;
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `\n${line}\n`);
-}
-
 export async function runScopeCommand(args: readonly string[], cwd: string): Promise<number> {
   const [action = "show", ...patterns] = args;
   const usage = (): number => {
@@ -137,7 +129,7 @@ export async function runScopeCommand(args: readonly string[], cwd: string): Pro
   const scope: Scope = current === undefined
     ? { allow: [...patterns], since: git(root, ["rev-parse", "HEAD"]), before: Object.fromEntries(changed.map((f) => [f, hashOf(root, f)])) }
     : { ...current, allow: [...new Set([...current.allow, ...patterns])] };
-  excludeFromGit(root);
+  excludeFromGit(root, SCOPE_FILE);
   mkdirSync(dirname(file), { recursive: true });
   writeFileAtomic(file, `${JSON.stringify(scope, null, 2)}\n`);
   process.stdout.write(`[kolid scope] this task may change: ${scope.allow.join(", ")} (and tests)\n`);

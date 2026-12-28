@@ -295,6 +295,8 @@ describe("style learned from the repository", () => {
       "kolid.json": config({ style: { constraints: { maxFunctionLines: 10, maxNesting: 2, maxParams: 2 } } }),
     });
     r.kolid("check", "--update-baseline");
+    r.git("add", "-A");
+    r.git("commit", "-qm", "accept the debt that is already there");
     r.write("a.ts", long(12, " // edited"));
     assert.equal(r.kolid("check").status, 0);
     r.write("b.ts", "export const f = (a: number, b: number, c: number) => {\n  if (a) { if (b) { for (;;) { c++; } } }\n};\n");
