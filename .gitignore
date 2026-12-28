@@ -5,3 +5,4 @@ dist/
 *.tgz
 .claude/
 evals/agent/last-run.json
+evals/agent/results/
