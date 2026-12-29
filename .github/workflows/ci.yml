@@ -28,6 +28,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build and verify
         run: pnpm run build && pnpm typecheck && pnpm test && pnpm test:invariants && pnpm build:npm
+      # The gate this repository asks others to use. The label is for a person who reviewed weaker settings.
+      - name: Kolid on itself
+        env:
+          SETTINGS_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'kolid-settings-approved') }}
+        run: |
+          if [ "$SETTINGS_APPROVED" = "true" ]; then
+            node packages/cli/dist/bin.js check --ratchet --allow-settings-change
+          else
+            node packages/cli/dist/bin.js check --ratchet
+          fi
       - run: npm pack --dry-run
 
   callgraph:

@@ -138,7 +138,7 @@ async function runCommand(
       }
       const out: RunCheckOutcome = await runCheckCommand({
         cwd,
-        baselinePath: baselinePath ?? ".kolid/baseline.sarif",
+        baselinePath,
         failOnSeverity: severity === "error" || severity === "warning" ? severity : undefined,
         ratchet,
         updateBaseline,

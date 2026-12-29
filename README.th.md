@@ -124,6 +124,8 @@ kolid baseline merge <base:%O> <ours:%A> <theirs:%B> [path:%P]
 
 > `kolid check` รับไฟล์ SARIF ผ่าน `--input` ส่วน `sarif.tools` จาก `kolid.json` จะรันใน `kolid check` และ `kolid hook stop` เฉพาะเมื่อผ่าน trust gate (`--allow-plugins` หรือ `KOLID_ALLOW_PLUGINS=1`)
 
+`kolid check` takes the severity and the baseline from `sarif` in `kolid.json`, with or without `--input`, so CI and the Stop hook agree. `--fail-on` and `--baseline` win over it.
+
 With `style` configured in `kolid.json`, `kolid check` includes style findings unless you supply `--input`.
 
 ```bash
