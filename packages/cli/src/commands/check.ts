@@ -20,7 +20,9 @@ export interface CheckToolConfig {
 
 export interface RunCheckOptions {
   cwd: string;
-  baselinePath: string;
+  /** Default: `sarif.baselinePath` of kolid.json, then `.kolid/baseline.sarif`. */
+  baselinePath?: string | undefined;
+  /** Default: `sarif.failOnSeverity` of kolid.json, then `error`. */
   failOnSeverity?: "error" | "warning" | undefined;
   ratchet: boolean;
   updateBaseline?: boolean | undefined;
@@ -106,7 +108,9 @@ function runToolForSarif(tool: CheckToolConfig, cwd: string): SarifLog {
  */
 export async function runCheckCommand(options: RunCheckOptions): Promise<RunCheckOutcome> {
   const currentLogs: SarifLog[] = [];
-  const repoConfig = options.inputSarifPaths === undefined ? readKolidConfig(options.cwd) : undefined;
+  const config = readKolidConfig(options.cwd);
+  // A given report replaces what Kolid would check itself, not how strict the gate is.
+  const repoConfig = options.inputSarifPaths === undefined ? config : undefined;
   const allowPlugins = options.allowPlugins === true || process.env["KOLID_ALLOW_PLUGINS"] === "1";
 
   if (options.inputSarifPaths !== undefined && options.inputSarifPaths.length > 0) {
@@ -151,7 +155,12 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
     for (const run of log.runs) evaluated.add(toolName(run));
   }
   const checkerPrefixes = checkers?.map(({ id }) => `${CHECKER_TOOL_PREFIX}${encodeURIComponent(id)}/`);
-  const outcome = await runCheckLogs(options, currentLogs, (name) =>
+  const gate = {
+    ...options,
+    baselinePath: options.baselinePath ?? config?.sarif?.baselinePath,
+    failOnSeverity: options.failOnSeverity ?? config?.sarif?.failOnSeverity,
+  };
+  const outcome = await runCheckLogs(gate, currentLogs, (name) =>
     evaluated.has(name) || checkerPrefixes?.some((prefix) => name.startsWith(prefix)) === true,
   );
   return options.inputSarifPaths === undefined && options.allowSettingsChange !== true ? withSettings(options.cwd, outcome) : outcome;
@@ -193,7 +202,7 @@ export async function runCheckLogs(
   currentLogs: readonly SarifLog[],
   includesTool?: (name: string) => boolean,
 ): Promise<RunCheckOutcome> {
-  const absBaseline = resolve(options.cwd, options.baselinePath);
+  const absBaseline = resolve(options.cwd, options.baselinePath ?? ".kolid/baseline.sarif");
   const baselineLog = await readSarifFileIfExists(absBaseline);
   const scopedBaseline = includesTool === undefined || baselineLog === undefined
     ? baselineLog
@@ -233,6 +242,17 @@ export async function runCheckLogs(
     .filter((f) => f.toolName === "kolid-standards" && !summary.blockingFindings.includes(f))
     .map((f) => `${placeOf(f)}: ${f.result.message.text ?? ""}`);
   stdoutLines.push(...notes.map((n) => `  look at ${n}`));
+
+  const quiet = summary.newFindings.filter((f) => f.toolName !== "kolid-standards" && !summary.blockingFindings.includes(f));
+  if (quiet.length > 0) {
+    const counts = new Map<string, number>();
+    for (const f of quiet) counts.set(f.ruleId, (counts.get(f.ruleId) ?? 0) + 1);
+    const rules = [...counts].sort(([, a], [, b]) => b - a);
+    const shown = rules.slice(0, 5).map(([rule, count]) => `${rule} (${count})`).join(", ");
+    const more = rules.length > 5 ? ` and ${rules.length - 5} more rule(s)` : "";
+    const hint = quiet.some((f) => f.level === "warning") ? ". List: kolid check --fail-on warning" : "";
+    stdoutLines.push(`  ${quiet.length} not blocking: ${shown}${more}${hint}`);
+  }
 
   const stderrLines: string[] = [];
   for (const f of summary.blockingFindings) {
