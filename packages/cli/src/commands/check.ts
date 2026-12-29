@@ -24,6 +24,8 @@ export interface RunCheckOptions {
   failOnSeverity?: "error" | "warning" | undefined;
   ratchet: boolean;
   updateBaseline?: boolean | undefined;
+  /** A person allowed weaker gate settings, for example with a label on the pull request. */
+  allowSettingsChange?: boolean | undefined;
   allowPlugins?: boolean | undefined;
   inputSarifPaths?: readonly string[] | undefined;
   /**
@@ -149,9 +151,24 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
     for (const run of log.runs) evaluated.add(toolName(run));
   }
   const checkerPrefixes = checkers?.map(({ id }) => `${CHECKER_TOOL_PREFIX}${encodeURIComponent(id)}/`);
-  return runCheckLogs(options, currentLogs, (name) =>
+  const outcome = await runCheckLogs(options, currentLogs, (name) =>
     evaluated.has(name) || checkerPrefixes?.some((prefix) => name.startsWith(prefix)) === true,
   );
+  return options.inputSarifPaths === undefined && options.allowSettingsChange !== true ? withSettings(options.cwd, outcome) : outcome;
+}
+
+/** Kept out of the ratchet: a baseline must not be able to accept its own growth. */
+async function withSettings(cwd: string, outcome: RunCheckOutcome): Promise<RunCheckOutcome> {
+  const [{ resolveWorktreeStorePaths }, { isApproved, weakerGate }] = await Promise.all([import("./graph-paths.js"), import("./settings.js")]);
+  const paths = await resolveWorktreeStorePaths(cwd);
+  const weaker = weakerGate(paths);
+  if (weaker.length === 0 || isApproved(paths.worktreeRoot, weaker)) return outcome;
+  return {
+    ...outcome,
+    exitCode: 1,
+    blockingCount: outcome.blockingCount + weaker.length,
+    stderr: `${outcome.stderr}${weaker.map((w) => `WEAKER GATE ${w}. Undo it, or ask the person to run: kolid settings approve\n`).join("")}`,
+  };
 }
 
 /** Findings about the change itself: how it treats the checks, and whether it stays in its scope. */

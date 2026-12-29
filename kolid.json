@@ -50,5 +50,9 @@
       "maxFileLines": 500,
       "allowAnyInTests": true
     }
+  },
+  "contracts": true,
+  "proof": {
+    "command": "pnpm run build && node --test {files}"
   }
 }

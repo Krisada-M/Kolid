@@ -12,6 +12,7 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   ".env.*",
   ".kolid/baseline.sarif",
   ".kolid/scope.json",
+  ".kolid/settings-approval.json",
   ".github/workflows/**",
   ".claude/settings.json",
   ".claude/settings.local.json",
@@ -597,9 +598,12 @@ function collectMutatorTargets(cmd: string, args: readonly string[], cwds: reado
   };
 
   // An agent may agree on a scope with `kolid scope set`; widening or ending it is for a person.
-  if (KOLID_RUNNERS.has(cmd) && /(?:^|\s)(?:\S*\/)?kolid(?:@\S+)?\s+scope\s+(?:add|clear)(?:\s|$)/.test([cmd, ...args].join(" "))) {
+  // The same goes for approving weaker gate settings.
+  const personOnly = KOLID_RUNNERS.has(cmd) ? /(?:^|\s)(?:\S*\/)?kolid(?:@\S+)?\s+(?:(scope)\s+(?:add|clear)|settings\s+approve)(?:\s|$)/.exec([cmd, ...args].join(" ")) : null;
+  if (personOnly !== null) {
+    const file = personOnly[1] === "scope" ? "scope.json" : "settings-approval.json";
     // Kolid finds the repository from any directory in it.
-    push(Array.from({ length: 12 }, (_, up) => `${"../".repeat(up)}.kolid/scope.json`));
+    push(Array.from({ length: 12 }, (_, up) => `${"../".repeat(up)}.kolid/${file}`));
     return;
   }
 

@@ -133,6 +133,9 @@ const MERGE_CONFLICT_LINE = /^(<{7}(?: |$)|={7}$|>{7}(?: |$))/m;
 /** The part of the repository the current task may change. Only a person widens or removes it. */
 export const SCOPE_FILE = ".kolid/scope.json";
 
+/** A person's word that weaker gate settings are meant. Never committed. */
+export const SETTINGS_APPROVAL_FILE = ".kolid/settings-approval.json";
+
 export const KOLID_PRE_TOOL_COMMAND = "kolid hook pre-tool";
 export const KOLID_STOP_COMMAND = "kolid hook stop";
 export const KOLID_PRE_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";

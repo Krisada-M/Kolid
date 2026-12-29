@@ -117,6 +117,7 @@ async function runCommand(
       let ratchet = false;
       let updateBaseline = false;
       let allowCheckerPlugins = false;
+      let allowSettingsChange = false;
       const inputSarifPaths: string[] = [];
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i];
@@ -133,6 +134,7 @@ async function runCommand(
         } else if (arg === "--ratchet") ratchet = true;
         else if (arg === "--update-baseline") updateBaseline = true;
         else if (arg === "--allow-plugins") allowCheckerPlugins = true;
+        else if (arg === "--allow-settings-change") allowSettingsChange = true;
       }
       const out: RunCheckOutcome = await runCheckCommand({
         cwd,
@@ -141,6 +143,7 @@ async function runCommand(
         ratchet,
         updateBaseline,
         allowPlugins: allowCheckerPlugins,
+        allowSettingsChange,
         inputSarifPaths: inputSarifPaths.length > 0 ? inputSarifPaths : undefined,
         graphFindings: async (config) => (await import("./commands/gate-graph.js")).auditGraph(cwd, config),
       });
@@ -206,6 +209,10 @@ async function runCommand(
       const { runScopeCommand } = await import("./commands/scope.js");
       return runScopeCommand(rest, cwd);
     }
+    case "settings": {
+      const { runSettingsCommand } = await import("./commands/settings.js");
+      return runSettingsCommand(rest, cwd);
+    }
     case "doctor": {
       const { runDoctorCommand } = await import("./commands/doctor.js");
       return runDoctorCommand(cwd);
@@ -216,7 +223,7 @@ async function runCommand(
     }
     default:
       process.stderr.write(
-        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, scope, style, plugin, baseline, setup, doctor\n`,
+        `kolid: unknown command "${command ?? ""}". Available: init, hook, index, impact, diff, status, mcp, check, affected, verify, scope, settings, style, plugin, baseline, setup, doctor\n`,
       );
       return 1;
   }
