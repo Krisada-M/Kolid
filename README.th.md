@@ -90,6 +90,8 @@ Stop hook จะบล็อกเมื่อ:
 
 `kolid check` เตือนเมื่อมีการลดมาตรฐาน เช่น ข้ามหรือลบเทสต์ ลด assertion ใส่ `@ts-ignore` โดยไม่บอกเหตุผล หรือ `catch` ว่าง ตั้ง `"standards": "block"` เพื่อให้บล็อก หรือ `"off"` เพื่อปิด
 
+`kolid check`, `kolid verify` และ Stop hook จะไม่ผ่านถ้าไม่มีอะไรให้เทียบ เช่น ไม่มี branch ตาม `baseRef` หรือเป็น shallow clone ข้อความจะบอกวิธีแก้
+
 `kolid affected` เลือกเทสต์จากฟังก์ชันที่แก้ ใช้รันเร็ว ๆ ระหว่างแก้งาน ส่วน `kolid verify` รันทุกเทสต์ที่ไปถึงไฟล์ที่แก้ เพื่อลดโอกาสหลุด ถ้าต้องการให้ด่านใช้ชุดเล็กด้วย ให้ตั้ง `"selection": "symbol"` ใน `proof` ภาษาที่ติดตามการเรียกได้คือ TypeScript, JavaScript, Python, Go และ Rust
 
 ### 2. วิเคราะห์กราฟโค้ด

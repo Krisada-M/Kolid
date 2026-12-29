@@ -3,9 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { KOLID_PRE_TOOL_COMMAND, KOLID_STOP_COMMAND, readKolidConfig, type KolidConfig } from "@kolid/harness";
-import { isShallowRepository } from "@kolid/store";
 import { kolidVersion } from "../version.js";
-import { commitExists, DEFAULT_BASE_REF, resolveWorktreeStorePaths, usualBase } from "./graph-paths.js";
+import { missingBase, resolveWorktreeStorePaths } from "./graph-paths.js";
 
 type Level = "ok" | "warn" | "fail";
 
@@ -100,13 +99,9 @@ function settings(root: string): { config?: KolidConfig | undefined; findings: F
   }
 }
 
-/** Without its base, Kolid compares the work with itself and finds nothing. */
 function base(root: string, config: KolidConfig | undefined): Finding[] {
-  if (config === undefined) return [];
-  if (isShallowRepository(root)) return [{ level: "fail", text: "this is a shallow clone, so committed work is not checked", fix: "git fetch --unshallow" }];
-  const ref = config.baseRef ?? DEFAULT_BASE_REF;
-  if (!commitExists(root, "HEAD") || commitExists(root, ref)) return [];
-  return [{ level: "fail", text: `baseRef "${ref}" does not exist here, so committed work is not checked`, fix: `set "baseRef" in kolid.json to "${usualBase(root) ?? "<your default branch>"}"` }];
+  const missing = missingBase(root, config);
+  return missing === undefined ? [] : [{ level: "fail", text: missing.why, fix: missing.fix }];
 }
 
 /** Says whether an agent that starts here will get a working Kolid. Changes nothing except a missing index. */

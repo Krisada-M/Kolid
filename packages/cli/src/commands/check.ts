@@ -163,21 +163,22 @@ export async function runCheckCommand(options: RunCheckOptions): Promise<RunChec
   const outcome = await runCheckLogs(gate, currentLogs, (name) =>
     evaluated.has(name) || checkerPrefixes?.some((prefix) => name.startsWith(prefix)) === true,
   );
-  return options.inputSarifPaths === undefined && options.allowSettingsChange !== true ? withSettings(options.cwd, outcome) : outcome;
+  return options.inputSarifPaths === undefined ? withGateItself(options, outcome) : outcome;
 }
 
-/** Kept out of the ratchet: a baseline must not be able to accept its own growth. */
-async function withSettings(cwd: string, outcome: RunCheckOutcome): Promise<RunCheckOutcome> {
-  const [{ resolveWorktreeStorePaths }, { isApproved, weakerGate }] = await Promise.all([import("./graph-paths.js"), import("./settings.js")]);
-  const paths = await resolveWorktreeStorePaths(cwd);
-  const weaker = weakerGate(paths);
-  if (weaker.length === 0 || isApproved(paths.worktreeRoot, weaker)) return outcome;
-  return {
-    ...outcome,
-    exitCode: 1,
-    blockingCount: outcome.blockingCount + weaker.length,
-    stderr: `${outcome.stderr}${weaker.map((w) => `WEAKER GATE ${w}. Undo it, or ask the person to run: kolid settings approve\n`).join("")}`,
-  };
+/** Whether the gate can see the work, and still asks for as much. Kept out of the ratchet: a baseline must not be able to accept its own growth. */
+async function withGateItself(options: RunCheckOptions, outcome: RunCheckOutcome): Promise<RunCheckOutcome> {
+  const [{ missingBase, resolveWorktreeStorePaths }, { isApproved, weakerGate }] = await Promise.all([import("./graph-paths.js"), import("./settings.js")]);
+  const paths = await resolveWorktreeStorePaths(options.cwd);
+  const problems: string[] = [];
+  const missing = missingBase(paths.worktreeRoot, paths.config);
+  if (missing !== undefined) problems.push(`NO BASE ${missing.why}. Fix: ${missing.fix}\n`);
+  const weaker = options.allowSettingsChange === true ? [] : weakerGate(paths);
+  if (weaker.length > 0 && !isApproved(paths.worktreeRoot, weaker)) {
+    problems.push(...weaker.map((w) => `WEAKER GATE ${w}. Undo it, or ask the person to run: kolid settings approve\n`));
+  }
+  if (problems.length === 0) return outcome;
+  return { ...outcome, exitCode: 1, blockingCount: outcome.blockingCount + problems.length, stderr: outcome.stderr + problems.join("") };
 }
 
 /** Findings about the change itself: how it treats the checks, and whether it stays in its scope. */

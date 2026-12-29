@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SETTINGS_APPROVAL_FILE, writeFileAtomic, type KolidConfig } from "@kolid/harness";
 import { evaluateRatchet, parseSarifLog, type SarifLog } from "@kolid/sarif";
-import { DEFAULT_BASE_REF, resolveWorktreeStorePaths, usualBase, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { commitExists, DEFAULT_BASE_REF, resolveWorktreeStorePaths, usualBase, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
 const DEFAULT_BASELINE = ".kolid/baseline.sarif";
 
@@ -125,12 +125,16 @@ function newDebt(root: string, sha: string, before: KolidConfig, after: KolidCon
 export function weakerGate(paths: ResolvedWorktreeStorePaths): string[] {
   const { worktreeRoot: root, indexBaseSha, config } = paths;
   if (indexBaseSha === "WORKTREE") return [];
-  const compare = (sha: string, before: KolidConfig): string[] => [...weakerSettings(before, config), ...newDebt(root, sha, before, config)];
+  const usual = usualBase(root);
+  const compare = (sha: string, before: KolidConfig): string[] => {
+    // From a base that is not there to the default branch: the gate sees more than before, not less.
+    const isRepair = usual !== undefined && config?.baseRef === usual && !commitExists(root, before.baseRef ?? DEFAULT_BASE_REF);
+    return [...weakerSettings(isRepair ? { ...before, baseRef: usual } : before, config), ...newDebt(root, sha, before, config)];
+  };
   const agreed = configAt(root, indexBaseSha);
   const found = new Set(agreed === undefined ? [] : compare(indexBaseSha, agreed));
 
   // A `baseRef` that points at the work itself would make every comparison empty.
-  const usual = usualBase(root);
   const sha = usual === undefined ? undefined : tryGit(root, ["merge-base", "HEAD", usual])?.trim();
   if (sha !== undefined && sha !== indexBaseSha) {
     const before = configAt(root, sha);

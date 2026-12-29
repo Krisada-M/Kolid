@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { readKolidConfig, type KolidConfig } from "@kolid/harness/config-safety";
 import {
   hashPathKey,
+  isShallowRepository,
   resolveCacheRoot,
   selectNearestBaseSnapshot,
 } from "@kolid/store";
@@ -49,6 +50,26 @@ export const commitExists = (cwd: string, ref: string): boolean =>
 export function usualBase(cwd: string): string | undefined {
   const ref = USUAL_BASES.find((r) => commitExists(cwd, r));
   return ref === "origin/HEAD" ? tryGit(cwd, ["rev-parse", "--abbrev-ref", ref]) : ref;
+}
+
+/**
+ * Why committed work cannot be seen here, and what to do about it. The paths below then use HEAD as the base:
+ * enough to read the graph, but a gate would compare the work with itself and find nothing.
+ */
+export function missingBase(root: string, config: KolidConfig | undefined): { why: string; fix: string } | undefined {
+  if (config === undefined) return undefined;
+  if (isShallowRepository(root)) return { why: "this is a shallow clone, so committed work is not checked", fix: "git fetch --unshallow" };
+  const ref = config.baseRef ?? DEFAULT_BASE_REF;
+  if (tryGit(root, ["merge-base", "HEAD", ref]) !== undefined || !commitExists(root, "HEAD")) return undefined;
+  if (commitExists(root, ref)) {
+    return { why: `baseRef "${ref}" shares no history with this branch, so committed work is not checked`, fix: `rebase onto "${ref}", or set "baseRef" in kolid.json to the branch this one started from` };
+  }
+  const usual = usualBase(root);
+  return {
+    why: `baseRef "${ref}" does not exist here, so committed work is not checked`,
+    // A clone of one branch has no default branch at all; its kolid.json may well be right.
+    fix: usual === undefined ? 'fetch that branch, or set "baseRef" in kolid.json to your default branch' : `set "baseRef" in kolid.json to "${usual}"`,
+  };
 }
 
 export async function resolveWorktreeStorePaths(

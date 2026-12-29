@@ -6,7 +6,7 @@ import type { KolidProofConfig } from "@kolid/harness";
 import { globToRegExp } from "@kolid/harness/policy";
 import type { UnifiedReadView } from "@kolid/store";
 import { withCurrentGraph } from "./gate-graph.js";
-import type { ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { missingBase, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 import { probe } from "./probe.js";
 import { changedRanges, DEFAULT_TEST_GLOBS, evidencePath, fingerprint, writeJson, type Evidence } from "./proof-state.js";
 
@@ -92,6 +92,11 @@ export async function runVerifyCommand(cwd: string, options: { probe?: number | 
     const proof = paths.config?.proof;
     if (proof === undefined) {
       process.stderr.write('kolid verify: set "proof.command" in kolid.json first, for example "pnpm vitest run {files}"\n');
+      return 1;
+    }
+    const missing = missingBase(paths.worktreeRoot, paths.config);
+    if (missing !== undefined) {
+      process.stderr.write(`kolid verify: ${missing.why}. Fix: ${missing.fix}\n`);
       return 1;
     }
     const before = fingerprint(paths);

@@ -111,6 +111,8 @@ It never touches your files. Some mistakes change nothing that matters, so this 
 
 ### Settings that only get stricter
 
+`kolid check`, `kolid verify` and the Stop hook fail when there is nothing to compare with: `baseRef` does not exist, or the clone is shallow. The message says how to repair it.
+
 A change cannot switch off its own gate. Kolid compares `kolid.json` with the base branch and blocks when it asks for less: `proof` or `contracts` removed, a limit raised, a rule or protected path dropped, `baseRef` moved, or the file deleted. New entries in the baseline count too, so a person approves once when a new rule meets old debt.
 
 ```bash
