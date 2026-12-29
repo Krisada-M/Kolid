@@ -130,7 +130,7 @@ export function nearest(path: string, tests: readonly string[]): string[] {
 }
 
 /** Whether the command passes. One that takes too long, as after a broken loop condition, does not. */
-function passes(command: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<boolean> {
+export function passes(command: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     // A group of its own, so that everything the shell started can be stopped with it.
     const child = spawn(command, { cwd, env, shell: true, stdio: "ignore", detached: process.platform !== "win32" });

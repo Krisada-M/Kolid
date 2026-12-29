@@ -7,10 +7,14 @@ import {
   readSafeJsonObject,
   validateKolidConfig,
   writeFileAtomic,
+  type KolidProofConfig,
 } from "@kolid/harness";
+import { usualBase } from "./graph-paths.js";
 
 export interface RunInitOptions {
   claude?: boolean | undefined;
+  /** For a new kolid.json only. */
+  proof?: KolidProofConfig | undefined;
 }
 
 export function runInitCommand(
@@ -39,6 +43,10 @@ export function runInitCommand(
       }
     } else {
       const defaultConfig = buildDefaultKolidConfig();
+      // A base that does not exist would hide committed work from every check.
+      const base = usualBase(cwd);
+      if (base !== undefined) defaultConfig.baseRef = base;
+      if (options.proof !== undefined) defaultConfig.proof = options.proof;
       const validation = validateKolidConfig(defaultConfig);
       if (!validation.valid) {
         throw new ConfigSafetyError(

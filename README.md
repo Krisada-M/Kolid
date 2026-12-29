@@ -27,12 +27,12 @@ Needs Node.js 22.5 or newer.
 npm install -g @krisada-m/kolid
 
 cd your-project
-kolid init                       # writes kolid.json
-kolid setup claude --project     # or codex, cursor: MCP, skills and the Stop hook
-kolid index
+kolid setup
 ```
 
-Codex asks you to trust new hooks: open `/hooks` once. For Omp, use `kolid setup omp`.
+`kolid setup` finds the default branch, the test command and the agents (Claude Code, Codex, Cursor) of the repository, writes `kolid.json`, installs MCP, skills and the Stop hook, and ends with `kolid doctor`. It runs one of your test files to see that the command works, and leaves proof of done off if it does not. An existing `kolid.json` stays as it is. `--dry-run` shows the plan and changes nothing.
+
+To add one agent by name, use `kolid setup claude --project` (or `codex`, `cursor`). Codex asks you to trust new hooks: open `/hooks` once. For Omp, use `kolid setup omp`.
 
 Upgrading? Run `kolid index` once. `kolid status` tells you when an index is outdated.
 

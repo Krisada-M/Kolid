@@ -38,7 +38,7 @@ function selectTests(view: UnifiedReadView, changed: readonly string[], proof: K
 
 const quote = (arg: string): string => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`);
 
-function expand(command: string, files: readonly string[]): string {
+export function expand(command: string, files: readonly string[]): string {
   const dirs = [...new Set(files.map((f) => `./${dirname(f)}`))];
   return command.replaceAll("{files}", files.map(quote).join(" ")).replaceAll("{dirs}", dirs.map(quote).join(" "));
 }

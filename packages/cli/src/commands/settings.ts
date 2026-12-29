@@ -4,12 +4,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SETTINGS_APPROVAL_FILE, writeFileAtomic, type KolidConfig } from "@kolid/harness";
 import { evaluateRatchet, parseSarifLog, type SarifLog } from "@kolid/sarif";
-import { resolveWorktreeStorePaths, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
+import { DEFAULT_BASE_REF, resolveWorktreeStorePaths, usualBase, type ResolvedWorktreeStorePaths } from "./graph-paths.js";
 
-const DEFAULT_BASE_REF = "origin/main";
 const DEFAULT_BASELINE = ".kolid/baseline.sarif";
-/** Where the main line usually is, for when `baseRef` itself is what changed. */
-const USUAL_BASES = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
 
 interface Approval {
   weaker: string;
@@ -133,7 +130,7 @@ export function weakerGate(paths: ResolvedWorktreeStorePaths): string[] {
   const found = new Set(agreed === undefined ? [] : compare(indexBaseSha, agreed));
 
   // A `baseRef` that points at the work itself would make every comparison empty.
-  const usual = USUAL_BASES.find((ref) => tryGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== undefined);
+  const usual = usualBase(root);
   const sha = usual === undefined ? undefined : tryGit(root, ["merge-base", "HEAD", usual])?.trim();
   if (sha !== undefined && sha !== indexBaseSha) {
     const before = configAt(root, sha);

@@ -20,6 +20,8 @@ export interface RunSetupOptions {
   project?: boolean | undefined;
   httpPort?: number | undefined;
   dryRun?: boolean | undefined;
+  /** Leave a `kolid` server that is already registered as the person set it. */
+  keepServer?: boolean | undefined;
 }
 
 export const KOLID_SKILLS = [
@@ -102,7 +104,7 @@ function mergeMcpConfig(
   existing: Record<string, unknown>,
   target: SetupTarget,
   mcpConfigPath: string,
-  httpPort?: number | undefined,
+  { httpPort, keepServer }: Pick<RunSetupOptions, "httpPort" | "keepServer">,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { ...existing };
   let servers: Record<string, unknown>;
@@ -115,7 +117,7 @@ function mergeMcpConfig(
       `Expected "mcpServers" in ${mcpConfigPath} to be a JSON object`,
     );
   }
-  servers["kolid"] = buildMcpEntry(target, httpPort);
+  if (keepServer !== true || servers["kolid"] === undefined) servers["kolid"] = buildMcpEntry(target, httpPort);
   result["mcpServers"] = servers;
   return result;
 }
@@ -234,9 +236,10 @@ export function parseSetupArgs(args: readonly string[]): {
   }
 
   const targetArg = positional[0];
-  if (targetArg === undefined || positional.length > 1) {
+  if (targetArg === undefined) return { options: { targets: [], project, httpPort, dryRun } };
+  if (positional.length > 1) {
     return {
-      error: "Usage: kolid setup <claude|codex|cursor|omp|agy|all> [--project] [--http <port>] [--dry-run]",
+      error: "Usage: kolid setup [claude|codex|cursor|omp|agy|all] [--project] [--http <port>] [--dry-run]",
     };
   }
 
@@ -260,21 +263,30 @@ export function parseSetupArgs(args: readonly string[]): {
   return { options: { targets, project, httpPort, dryRun } };
 }
 
-export function runSetupCommand(
+export const homeOf = (env: NodeJS.ProcessEnv): string => env["HOME"]?.trim() || os.homedir();
+
+/** Without a target, sets up the whole repository. */
+export async function runSetupCommand(
   args: readonly string[],
   cwd: string = process.cwd(),
   env: NodeJS.ProcessEnv = process.env,
-): number {
+): Promise<number> {
   const parsed = parseSetupArgs(args);
   if (parsed.options === undefined) {
     process.stderr.write(`${parsed.error ?? "Invalid setup arguments"}\n`);
     return 1;
   }
 
-  const opts = parsed.options;
+  if (parsed.options.targets.length > 0) return installAgents(parsed.options, cwd, env);
+  const { runGuidedSetup } = await import("./guided-setup.js");
+  return runGuidedSetup(parsed.options, cwd, env);
+}
+
+/** Checks every file of every target before it writes the first one. */
+export function installAgents(opts: RunSetupOptions, cwd: string, env: NodeJS.ProcessEnv): number {
   const project = opts.project === true;
   const dryRun = opts.dryRun === true;
-  const homeDir = env["HOME"] && env["HOME"].trim().length > 0 ? env["HOME"].trim() : os.homedir();
+  const homeDir = homeOf(env);
 
   try {
     const sourceSkillsDir = resolvePackagedDir("skills", "SKILL.md");
@@ -296,7 +308,7 @@ export function runSetupCommand(
         nextContent = mergeCodexToml(mcpConfigPath, opts.httpPort);
       } else {
         const existing = readSafeJsonObject(mcpConfigPath);
-        const merged = mergeMcpConfig(existing.exists ? existing.data : {}, target, mcpConfigPath, opts.httpPort);
+        const merged = mergeMcpConfig(existing.exists ? existing.data : {}, target, mcpConfigPath, opts);
         nextContent = `${JSON.stringify(merged, null, 2)}\n`;
       }
       plans.push({

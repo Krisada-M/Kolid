@@ -43,6 +43,15 @@ npm install -g .
 ```bash
 cd /path/to/your-project
 
+# คำสั่งเดียวจบ: หา branch หลัก คำสั่งเทสต์ และ agent ที่ใช้ (Claude Code, Codex, Cursor) แล้วเขียน kolid.json,
+# ติดตั้ง MCP, skills, Stop hook และตรวจด้วย kolid doctor
+# จะลองรันเทสต์หนึ่งไฟล์ก่อน ถ้าไม่ผ่านจะไม่เปิด proof; ไม่แก้ kolid.json ที่มีอยู่แล้ว; ดูแผนก่อนด้วย --dry-run
+kolid setup
+```
+
+หรือทำทีละขั้น:
+
+```bash
 # สร้าง kolid.json และผูก PreToolUse hook เข้า .claude/settings.json
 # (abort ทันทีถ้าเจอ symlink, JSON เสีย หรือ merge conflict markers)
 kolid init

@@ -25,7 +25,7 @@ export interface ResolvedWorktreeStorePaths {
   config: KolidConfig | undefined;
 }
 
-function tryGit(cwd: string, args: string[]): string | undefined {
+export function tryGit(cwd: string, args: string[]): string | undefined {
   try {
     return execFileSync("git", args, {
       cwd,
@@ -35,6 +35,20 @@ function tryGit(cwd: string, args: string[]): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What `baseRef` means when kolid.json does not say. */
+export const DEFAULT_BASE_REF = "origin/main";
+/** Where the main line usually is. */
+const USUAL_BASES = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+
+export const commitExists = (cwd: string, ref: string): boolean =>
+  tryGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== undefined;
+
+/** Name of the default branch, or undefined when nothing here has a usual name. */
+export function usualBase(cwd: string): string | undefined {
+  const ref = USUAL_BASES.find((r) => commitExists(cwd, r));
+  return ref === "origin/HEAD" ? tryGit(cwd, ["rev-parse", "--abbrev-ref", ref]) : ref;
 }
 
 export async function resolveWorktreeStorePaths(
