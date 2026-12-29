@@ -30,6 +30,8 @@ function clone(t: TestContext, files: Record<string, string>, branch = "main") {
 
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root, encoding: "utf8", stdio: "pipe" });
   git("init", "-q", "-b", branch);
+  // A person's own ignore file may hide what the tests look for.
+  git("config", "core.excludesFile", join(top, "none"));
   git("add", "-A");
   git("commit", "-qm", "base");
   execFileSync("git", ["init", "-q", "--bare", join(top, "origin.git")]);
